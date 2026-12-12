@@ -1,7 +1,7 @@
-//! Vista previa en vivo mientras no se graba: un ffmpeg ligero (4 fps, 480 px)
+//! Vista previa en vivo mientras no se graba: un ffmpeg ligero (30 fps, 480 px)
 //! atado a la app con un Job object, así muere aunque la app se cierre de golpe.
 
-use crate::{capture_input, ffmpeg, hidden, idle_preview_file, Result, PREVIEW_OUTPUT, PREVIEW_SCALE};
+use crate::{camera, ffmpeg, hidden, preview_args, preview_file, screen_source, Result, PREVIEW_FPS, PREVIEW_SCALE};
 use std::fs;
 use std::os::windows::io::AsRawHandle;
 use std::process::{Child, Stdio};
@@ -11,8 +11,28 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 
+/// Qué muestra la vista previa: la pantalla, la cámara o ambas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewTarget {
+    pub monitor: Option<u32>,
+    pub camera: Option<String>,
+}
+
+impl PreviewTarget {
+    /// Lo que se grabaría ahora según la configuración. `cameras` son las
+    /// conectadas (ver [`camera::camera_names`]); se pasan para no sondear cada vez.
+    pub fn current(cameras: &[String]) -> Self {
+        let cfg = crate::get_config();
+        let camera = (cfg.source != "pantalla")
+            .then(|| cameras.iter().find(|c| c.eq_ignore_ascii_case(&cfg.camera)).or(cameras.first()).cloned())
+            .flatten();
+        let monitor = (cfg.source != "camara" || camera.is_none()).then(crate::target_monitor);
+        Self { monitor, camera }
+    }
+}
+
 pub struct PreviewStream {
-    monitor: u32,
+    target: PreviewTarget,
     child: Child,
     job: Option<HANDLE>,
 }
@@ -21,24 +41,32 @@ pub struct PreviewStream {
 unsafe impl Send for PreviewStream {}
 
 impl PreviewStream {
-    pub fn start(monitor: u32) -> Result<Self> {
+    pub fn start(target: PreviewTarget) -> Result<Self> {
+        let mut args: Vec<String> = vec![];
+        if let Some(name) = &target.camera {
+            // Mismo modo que la grabación (cambiar de modo corrompe cuadros), decodificado a 1/4.
+            args.extend(camera::input_args(name, &camera::best_mode(name)?, true));
+            args.extend(["-filter_complex".into(), format!("[0:v]{PREVIEW_SCALE}[pc]")]);
+            args.extend(preview_args("[pc]", preview_file(false, true), &[]));
+        }
+        if let Some(m) = target.monitor {
+            args.extend(["-filter_complex".into(), format!("{},{PREVIEW_SCALE}[ps]", screen_source(m, PREVIEW_FPS))]);
+            args.extend(preview_args("[ps]", preview_file(false, false), &[]));
+        }
         let child = hidden(&ffmpeg()?)
             .args(["-hide_banner", "-loglevel", "error", "-y"])
-            .args(capture_input(monitor, 4))
-            .args(["-vf", PREVIEW_SCALE])
-            .args(PREVIEW_OUTPUT)
-            .arg(idle_preview_file())
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| e.to_string())?;
         let job = unsafe { kill_on_close(&child) };
-        Ok(Self { monitor, child, job })
+        Ok(Self { target, child, job })
     }
 
-    pub fn monitor(&self) -> u32 {
-        self.monitor
+    pub fn target(&self) -> &PreviewTarget {
+        &self.target
     }
 
     pub fn alive(&mut self) -> bool {
@@ -55,7 +83,8 @@ impl Drop for PreviewStream {
                 let _ = CloseHandle(job);
             }
         }
-        let _ = fs::remove_file(idle_preview_file());
+        let _ = fs::remove_file(preview_file(false, false));
+        let _ = fs::remove_file(preview_file(false, true));
     }
 }
 

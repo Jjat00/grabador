@@ -4,10 +4,12 @@
 //! codifica por GPU cuando hay. El estado vive en `%LOCALAPPDATA%\tech.jaimeaza.grabador`,
 //! así cualquier interfaz ve (y puede detener) una grabación iniciada por otra.
 
+pub mod camera;
 mod overlay;
 mod preview;
 
-pub use preview::PreviewStream;
+pub use camera::{Camera, CameraMode};
+pub use preview::{PreviewStream, PreviewTarget};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::fs::{self, File};
@@ -19,6 +21,9 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type Result<T> = std::result::Result<T, String>;
+
+/// Qué se graba.
+pub const SOURCES: [&str; 3] = ["pantalla", "camara", "ambas"];
 
 const NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED: u32 = 0x0000_0008 | 0x0000_0200; // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
@@ -55,15 +60,17 @@ fn stop_flag() -> PathBuf {
 fn log_file() -> PathBuf {
     app_dir().join("ffmpeg.log")
 }
-fn preview_file() -> PathBuf {
-    app_dir().join("preview.jpg")
-}
-fn idle_preview_file() -> PathBuf {
-    app_dir().join("preview_idle.jpg")
+/// JPEG de la vista previa de una fuente (pantalla o cámara), durante la
+/// grabación o en reposo (ver [`PreviewStream`]).
+fn preview_file(recording: bool, camera: bool) -> PathBuf {
+    let name = format!("preview{}{}.jpg", if recording { "" } else { "_idle" }, if camera { "_cam" } else { "" });
+    app_dir().join(name)
 }
 
-// Vista previa: JPEG de 480 px que ffmpeg sobrescribe de forma atómica.
-const PREVIEW_SCALE: &str = "scale=480:-2,format=yuvj420p";
+// Vista previa: JPEG de 480 px a 30 fps que ffmpeg sobrescribe de forma atómica
+// y la app lee en bucle. Barato (480 px), y fluido para encuadrarse con la cámara.
+const PREVIEW_FPS: u32 = 30;
+const PREVIEW_SCALE: &str = "fps=30,scale=480:-2:flags=fast_bilinear,format=yuvj420p";
 const PREVIEW_OUTPUT: [&str; 10] = ["-c:v", "mjpeg", "-q:v", "5", "-f", "image2", "-update", "1", "-atomic_writing", "1"];
 
 // ---------- tipos ----------
@@ -82,6 +89,10 @@ pub struct Config {
     pub out_dir: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoder: Option<String>,
+    /// "pantalla", "camara" o "ambas" (dos archivos sincronizados)
+    pub source: String,
+    /// Nombre DirectShow de la cámara; vacío = la primera conectada
+    pub camera: String,
 }
 
 impl Default for Config {
@@ -94,6 +105,8 @@ impl Default for Config {
             audio: vec![],
             out_dir: env_path("USERPROFILE").join("Videos").join("Grabador").to_string_lossy().into(),
             encoder: None,
+            source: "pantalla".into(),
+            camera: String::new(),
         }
     }
 }
@@ -109,13 +122,18 @@ pub struct Options {
     pub out_dir: Option<String>,
     pub duration: Option<f64>,
     pub name: Option<String>,
+    /// "pantalla", "camara" o "ambas"
+    pub source: Option<String>,
+    pub camera: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Job {
     fps: u32,
     quality: String,
-    monitor: u32,
+    /// `None` = no se graba la pantalla
+    monitor: Option<u32>,
+    camera: Option<(String, CameraMode)>,
     audio: Vec<String>,
     out_dir: String,
     duration: Option<f64>,
@@ -137,7 +155,15 @@ pub struct State {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub monitor: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_mode: Option<CameraMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fps: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -148,6 +174,8 @@ pub struct State {
     pub duration: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_camera_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_size_mb: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -346,61 +374,127 @@ pub fn detect_encoder() -> Result<String> {
 }
 
 pub fn audio_devices() -> Result<Vec<String>> {
-    let out = hidden(&ffmpeg()?)
-        .args(["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    Ok(String::from_utf8_lossy(&out.stderr)
-        .lines()
-        .filter(|l| l.ends_with("(audio)"))
-        .filter_map(|l| l.split('"').nth(1).map(String::from))
-        .collect())
+    camera::device_names("audio")
+}
+
+fn check_source(source: &str) -> Result<String> {
+    let s = source.to_lowercase().replace('á', "a");
+    SOURCES
+        .contains(&s.as_str())
+        .then_some(s)
+        .ok_or_else(|| format!("Fuente no válida «{source}»: usa pantalla, camara o ambas"))
 }
 
 // ---------- ffmpeg ----------
 
-fn capture_input(monitor: u32, fps: u32) -> Vec<String> {
-    let graph = format!("ddagrab=output_idx={monitor}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra");
-    vec!["-f".into(), "lavfi".into(), "-i".into(), graph]
+/// Captura de pantalla como filtro fuente. Va dentro de `-filter_complex` y no
+/// como entrada `-f lavfi`: como entrada, ffmpeg la frena para sincronizarla con
+/// el audio o la cámara y se pierden cuadros (de 60 a ~8 FPS).
+fn screen_source(monitor: u32, fps: u32) -> String {
+    format!("ddagrab=output_idx={monitor}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra")
 }
 
-/// Dos salidas: el video final y un JPEG pequeño que se sobrescribe (preview en vivo).
-fn build_args(job: &Job, output: &Path) -> Vec<String> {
+fn capture_input(monitor: u32, fps: u32) -> Vec<String> {
+    vec!["-f".into(), "lavfi".into(), "-i".into(), screen_source(monitor, fps)]
+}
+
+impl Job {
+    /// La cámara se guarda tal cual la entrega (MJPEG) en vez de recodificarla:
+    /// calidad original y casi sin costo, así la pantalla sigue a 60 FPS aunque
+    /// se graben las dos. Solo se recodifica si se pide archivo ligero de la cámara sola.
+    fn camera_copy(&self) -> bool {
+        self.camera.as_ref().is_some_and(|(_, m)| m.format == "mjpeg") && (self.quality != "alta" || self.monitor.is_some())
+    }
+}
+
+/// FPS para marcas de tiempo constantes: "60.0002" → "60"; "29.97" se respeta.
+fn clean_fps(fps: &str) -> String {
+    let f: f64 = fps.parse().unwrap_or(30.0);
+    if (f - f.round()).abs() < 0.01 { format!("{}", f.round()) } else { fps.to_string() }
+}
+
+fn preview_args(label: &str, file: PathBuf, limit: &[String]) -> Vec<String> {
+    let mut a = vec!["-map".into(), label.into()];
+    a.extend(PREVIEW_OUTPUT.map(String::from));
+    a.extend(limit.iter().cloned());
+    a.push(file.to_string_lossy().into());
+    a
+}
+
+/// Una salida por fuente de video (pantalla y/o cámara, cada una a su resolución
+/// y FPS nativos) más un JPEG pequeño por fuente que se sobrescribe (preview en
+/// vivo). Cada fuente y el audio van en grafos separados: así ninguna frena a otra.
+fn build_args(job: &Job, outputs: &[PathBuf]) -> Vec<String> {
     let (_, enc_args, pix) = ENCODERS.iter().find(|(n, _, _)| *n == job.encoder).unwrap_or(&ENCODERS[3]);
     let q = if job.quality == "alta" { "22" } else { "16" };
     let limit: Vec<String> = job.duration.map(|d| vec!["-t".into(), d.to_string()]).unwrap_or_default();
+    let copy = job.camera_copy();
+    let encode = |fps: &str| -> Vec<String> {
+        let mut e = vec!["-c:v".to_string(), job.encoder.clone()];
+        e.extend(enc_args.iter().map(|s| s.replace("{q}", q)));
+        let gop = (fps.parse::<f64>().unwrap_or(30.0) * 2.0).round() as u32;
+        e.extend(["-g".into(), gop.to_string()]);
+        e
+    };
 
     let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y"].map(String::from).to_vec();
-    a.extend(capture_input(job.monitor, job.fps));
+    if let Some((name, mode)) = &job.camera {
+        // Si se copia, solo se decodifica para la vista previa: a 1/4 de resolución.
+        a.extend(camera::input_args(name, mode, copy));
+    }
+    let first_audio = job.camera.is_some() as usize;
     for dev in &job.audio {
         a.extend(["-f", "dshow", "-thread_queue_size", "1024", "-audio_buffer_size", "50", "-i"].map(String::from));
         a.push(format!("audio={dev}"));
     }
 
-    let mut graph = format!("[0:v]split=2[cap][pv];[cap]format={pix}[v];[pv]fps=4,{PREVIEW_SCALE}[p]");
-    let audio_map = match job.audio.len() {
-        0 => None,
-        1 => Some("1:a".to_string()),
-        n => {
-            let ins: String = (1..=n).map(|i| format!("[{i}:a]")).collect();
-            graph.push_str(&format!(";{ins}amix=inputs={n}:normalize=0[a]"));
-            Some("[a]".to_string())
-        }
-    };
-    a.extend(["-filter_complex".into(), graph, "-map".into(), "[v]".into()]);
-    if let Some(m) = audio_map {
-        a.extend(["-map".into(), m, "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+    // (argumentos de salida del video, etiqueta de su vista previa, es la cámara)
+    let mut videos: Vec<(Vec<String>, &str, bool)> = vec![];
+    if let Some(m) = job.monitor {
+        a.extend(["-filter_complex".into(), format!(
+            "{},split=2[rs][qs];[rs]format={pix}[vs];[qs]{PREVIEW_SCALE}[ps]", screen_source(m, job.fps)
+        )]);
+        let mut out = vec!["-map".to_string(), "[vs]".into()];
+        out.extend(encode(&job.fps.to_string()));
+        videos.push((out, "[ps]", false));
     }
-    a.extend(["-c:v".into(), job.encoder.clone()]);
-    a.extend(enc_args.iter().map(|s| s.replace("{q}", q)));
-    a.extend(["-g".into(), (job.fps * 2).to_string()]);
-    a.extend(limit.clone());
-    a.push(output.to_string_lossy().into());
+    if let Some((_, mode)) = &job.camera {
+        let fps = clean_fps(&mode.fps);
+        let mut out;
+        if copy {
+            a.extend(["-filter_complex".into(), format!("[0:v]{PREVIEW_SCALE}[pc]")]);
+            out = vec!["-map".into(), "0:v".into(), "-c:v".into(), "copy".into()];
+        } else {
+            a.extend(["-filter_complex".into(), format!(
+                "[0:v]split=2[rc][qc];[rc]format={pix}[vc];[qc]{PREVIEW_SCALE}[pc]"
+            )]);
+            out = vec!["-map".into(), "[vc]".into()];
+            out.extend(encode(&fps));
+            // Las cámaras dan marcas de tiempo irregulares: FPS constante para editar sin tirones.
+            out.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), fps]);
+        }
+        videos.push((out, "[pc]", true));
+    }
 
-    a.extend(["-map".into(), "[p]".into()]);
-    a.extend(PREVIEW_OUTPUT.map(String::from));
-    a.extend(limit);
-    a.push(preview_file().to_string_lossy().into());
+    let n = job.audio.len();
+    if n > 0 {
+        let ins: String = (0..n).map(|i| format!("[{}:a]", first_audio + i)).collect();
+        let mix = if n == 1 { format!("{ins}anull") } else { format!("{ins}amix=inputs={n}:normalize=0") };
+        let outs: String = (0..videos.len()).map(|k| format!("[a{k}]")).collect();
+        a.extend(["-filter_complex".into(), format!("{mix},asplit={}{outs}", videos.len())]);
+    }
+
+    for (k, ((out, _, _), file)) in videos.iter().zip(outputs).enumerate() {
+        a.extend(out.iter().cloned());
+        if n > 0 {
+            a.extend(["-map".into(), format!("[a{k}]"), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+        }
+        a.extend(limit.clone());
+        a.push(file.to_string_lossy().into());
+    }
+    for (_, label, cam) in &videos {
+        a.extend(preview_args(label, preview_file(true, *cam), &limit));
+    }
     a
 }
 
@@ -411,7 +505,7 @@ pub fn status() -> State {
     let t = now();
     let dead = match st.status.as_str() {
         "recording" | "finishing" => !st.pid.is_some_and(pid_alive),
-        "starting" => t - st.started_at.unwrap_or(0.0) > 15.0,
+        "starting" => t - st.started_at.unwrap_or(0.0) > 25.0,
         "idle" => false,
         _ => true,
     };
@@ -433,14 +527,26 @@ pub fn start(opts: Options, worker_exe: &Path) -> Result<State> {
         return Err("Ya hay una grabación en curso".into());
     }
     let cfg = get_config();
+    let source = check_source(&opts.source.unwrap_or(cfg.source))?;
+    let monitor = (source != "camara").then(|| opts.monitor.unwrap_or_else(target_monitor));
+    let camera = match source.as_str() {
+        "pantalla" => None,
+        _ => {
+            let name = camera::resolve(&opts.camera.unwrap_or(cfg.camera))?;
+            let mode = camera::best_mode(&name)?;
+            Some((name, mode))
+        }
+    };
+    let prefix = if source == "camara" { "camara" } else { "grabacion" };
     let job = Job {
         fps: opts.fps.unwrap_or(cfg.fps).clamp(1, 240),
         quality: opts.quality.unwrap_or(cfg.quality),
-        monitor: opts.monitor.unwrap_or_else(target_monitor),
+        monitor,
+        camera,
         audio: opts.audio.unwrap_or(cfg.audio),
         out_dir: opts.out_dir.unwrap_or(cfg.out_dir),
         duration: opts.duration,
-        name: opts.name.unwrap_or_else(|| chrono::Local::now().format("grabacion_%Y-%m-%d_%H-%M-%S").to_string()),
+        name: opts.name.unwrap_or_else(|| chrono::Local::now().format(&format!("{prefix}_%Y-%m-%d_%H-%M-%S")).to_string()),
         encoder: detect_encoder()?,
     };
     let _ = fs::remove_file(stop_flag());
@@ -457,7 +563,7 @@ pub fn start(opts: Options, worker_exe: &Path) -> Result<State> {
         .spawn()
         .map_err(|e| format!("No se pudo lanzar la grabación: {e}"))?;
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         sleep(Duration::from_millis(250));
         let st = status();
@@ -536,11 +642,10 @@ pub fn preview_jpeg(path: &str, max_width: u32) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-/// Último cuadro de la vista previa: el de la grabación en curso o, si no se
-/// graba, el de [`PreviewStream`].
-pub fn live_preview() -> Option<Vec<u8>> {
-    let file = if status().status == "recording" { preview_file() } else { idle_preview_file() };
-    fs::read(file).ok()
+/// Último cuadro de la vista previa de la pantalla (o de la cámara con
+/// `camera`): el de la grabación en curso o, si no se graba, el de [`PreviewStream`].
+pub fn live_preview(camera: bool) -> Option<Vec<u8>> {
+    fs::read(preview_file(status().status == "recording", camera)).ok()
 }
 
 pub fn list_recordings(limit: usize) -> Vec<Recording> {
@@ -548,7 +653,7 @@ pub fn list_recordings(limit: usize) -> Vec<Recording> {
     let mut files: Vec<(SystemTime, PathBuf)> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "mp4" || e == "mkv"))
+        .filter(|p| p.extension().is_some_and(|e| e == "mp4" || e == "mov" || e == "mkv"))
         .filter_map(|p| Some((fs::metadata(&p).ok()?.modified().ok()?, p)))
         .collect();
     files.sort_by(|a, b| b.0.cmp(&a.0));
@@ -577,29 +682,82 @@ pub fn run_worker(job_json: &str) {
     }
 }
 
-fn worker(job: &Job) -> Result<()> {
-    let ff = ffmpeg()?;
-    let dir = PathBuf::from(&job.out_dir);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mkv = dir.join(format!("{}.mkv", job.name)); // MKV aguanta cortes bruscos
-    let mp4 = mkv.with_extension("mp4");
-
+fn spawn_ffmpeg(ff: &Path, job: &Job, outputs: &[PathBuf]) -> Result<std::process::Child> {
     let log = File::create(log_file()).map_err(|e| e.to_string())?;
-    let mut child = hidden(&ff)
-        .args(build_args(job, &mkv))
+    hidden(ff)
+        .args(build_args(job, outputs))
         .stdin(Stdio::piped())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+fn worker(job: &Job) -> Result<()> {
+    let ff = ffmpeg()?;
+    let dir = PathBuf::from(&job.out_dir);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // MKV aguanta cortes bruscos; al terminar se pasa a MP4. Pantalla primero.
+    let mut outputs = vec![];
+    if job.monitor.is_some() {
+        outputs.push(dir.join(format!("{}.mkv", job.name)));
+    }
+    if job.camera.is_some() {
+        let suffix = if job.monitor.is_some() { "_camara" } else { "" };
+        outputs.push(dir.join(format!("{}{suffix}.mkv", job.name)));
+    }
+    // Final de cada salida: MP4, salvo la cámara copiada en MJPEG, que va en MOV
+    // (el estándar para MJPEG; en MP4 los editores no lo leen bien).
+    let copy = job.camera_copy();
+    let finals_planned: Vec<(PathBuf, Option<String>)> = outputs
+        .iter()
+        .enumerate()
+        .map(|(i, mkv)| {
+            let is_cam = job.camera.is_some() && i == outputs.len() - 1;
+            match (&job.camera, is_cam && copy) {
+                (Some((_, mode)), true) => (mkv.with_extension("mov"), Some(clean_fps(&mode.fps))),
+                _ => (mkv.with_extension("mp4"), None),
+            }
+        })
+        .collect();
+    let mp4s: Vec<PathBuf> = finals_planned.iter().map(|(p, _)| p.clone()).collect();
+
+    // La cámara solo la puede abrir un proceso: si la vista previa de la app aún
+    // la tiene, ffmpeg falla al instante. Y si venía de otro modo, algunas cámaras
+    // mandan cuadros corruptos al principio. En ambos casos se vuelve a abrir.
+    let mut child = spawn_ffmpeg(&ff, job, &outputs)?;
+    if job.camera.is_some() {
+        for _ in 0..8 {
+            sleep(Duration::from_millis(1200));
+            let running = child.try_wait().map_err(|e| e.to_string())?.is_none();
+            let corrupt = fs::read_to_string(log_file()).is_ok_and(|l| l.contains("No JPEG data"));
+            if running && !corrupt {
+                break;
+            }
+            if running {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            sleep(Duration::from_millis(500));
+            child = spawn_ffmpeg(&ff, job, &outputs)?;
+        }
+    }
 
     let started = now();
     let mut state = State {
         status: "recording".into(),
         pid: Some(std::process::id()), // el worker vive hasta terminar el MP4
         started_at: Some(started),
-        file: Some(mp4.to_string_lossy().into()),
-        monitor: Some(job.monitor),
+        file: mp4s.first().map(|p| p.to_string_lossy().into()),
+        camera_file: job.camera.as_ref().and(mp4s.last()).map(|p| p.to_string_lossy().into()),
+        source: Some(match (job.monitor, &job.camera) {
+            (Some(_), Some(_)) => "ambas",
+            (None, Some(_)) => "camara",
+            _ => "pantalla",
+        }.into()),
+        monitor: job.monitor,
+        camera: job.camera.as_ref().map(|(n, _)| n.clone()),
+        camera_mode: job.camera.as_ref().map(|(_, m)| m.clone()),
         fps: Some(job.fps),
         encoder: Some(job.encoder.clone()),
         audio: Some(job.audio.clone()),
@@ -607,7 +765,7 @@ fn worker(job: &Job) -> Result<()> {
         ..Default::default()
     };
     write_json(&state_file(), &state);
-    let border = overlay::Overlay::show(job.monitor);
+    let border = job.monitor.map(overlay::Overlay::show);
 
     let mut stop_sent: Option<Instant> = None;
     while child.try_wait().map_err(|e| e.to_string())?.is_none() {
@@ -626,34 +784,47 @@ fn worker(job: &Job) -> Result<()> {
         sleep(Duration::from_millis(200));
     }
     drop(border);
-    let _ = fs::remove_file(preview_file());
+    let _ = fs::remove_file(preview_file(true, false));
+    let _ = fs::remove_file(preview_file(true, true));
     let elapsed = round1(now() - started);
 
-    if !fs::metadata(&mkv).is_ok_and(|m| m.len() > 0) {
-        let _ = fs::remove_file(&mkv);
+    if !outputs.iter().all(|p| fs::metadata(p).is_ok_and(|m| m.len() > 0)) {
+        outputs.iter().for_each(|p| {
+            let _ = fs::remove_file(p);
+        });
         let log = fs::read_to_string(log_file()).unwrap_or_default();
         return Err(format!("ffmpeg falló: {}", log.trim()));
     }
 
     state.status = "finishing".into();
     write_json(&state_file(), &state);
-    let remux_ok = hidden(&ff)
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
-        .arg(&mkv)
-        .args(["-c", "copy", "-movflags", "+faststart"])
-        .arg(&mp4)
-        .status()
-        .is_ok_and(|s| s.success());
-    let final_file = if remux_ok {
-        let _ = fs::remove_file(&mkv);
-        mp4
-    } else {
-        mkv // si falla el paso a MP4, el MKV sigue siendo válido
-    };
+    let finals: Vec<PathBuf> =
+        outputs.iter().zip(&finals_planned).map(|(mkv, (dest, cfr))| remux(&ff, mkv, dest, cfr.as_deref())).collect();
 
-    let mut done = State::idle(Some(final_file.to_string_lossy().into()), None);
-    done.last_size_mb = Some(size_mb(&final_file));
+    let main = &finals[0];
+    let mut done = State::idle(Some(main.to_string_lossy().into()), None);
+    if job.camera.is_some() && finals.len() > 1 {
+        done.last_camera_file = finals.last().map(|p| p.to_string_lossy().into());
+    }
+    done.last_size_mb = Some(round1(finals.iter().map(|p| size_mb(p)).sum()));
     done.last_duration_seconds = Some(elapsed);
     write_json(&state_file(), &done);
     Ok(())
+}
+
+/// MKV → MP4/MOV sin recodificar. Con `cfr_fps`, reescribe las marcas de tiempo
+/// a FPS constantes (la cámara las da irregulares). Si falla, el MKV sigue siendo válido.
+fn remux(ff: &Path, mkv: &Path, dest: &Path, cfr_fps: Option<&str>) -> PathBuf {
+    let mut cmd = hidden(ff);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(mkv).args(["-c", "copy"]);
+    if let Some(fps) = cfr_fps {
+        cmd.args(["-bsf:v", &format!("setts=ts=STARTPTS+N/({fps}*TB)")]);
+    }
+    let ok = cmd.args(["-movflags", "+faststart"]).arg(dest).status().is_ok_and(|s| s.success());
+    if ok {
+        let _ = fs::remove_file(mkv);
+        dest.to_path_buf()
+    } else {
+        mkv.to_path_buf()
+    }
 }

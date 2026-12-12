@@ -1,11 +1,14 @@
 # Grabador
 
-Grabador de pantalla para Windows en alta resolución: app de escritorio minimalista, CLI y servidor MCP para agentes.
+Grabador de pantalla y cámara para Windows en alta resolución: app de escritorio minimalista, CLI y servidor MCP para agentes.
 
 - Resolución nativa, 30/60 FPS, codificación por GPU (NVENC, Quick Sync o AMF; si no hay, x264) → MP4.
 - Vista previa en vivo dentro de la app, también antes de grabar.
 - Modo **Auto**: graba (y previsualiza) el monitor donde está el puntero; o fija uno.
 - Recuadro rojo sutil alrededor del monitor que se graba; **no sale en el video** (`WDA_EXCLUDEFROMCAPTURE`).
+- **Cámaras** (webcam, USB como la DJI Osmo, virtuales): graba solo la cámara o **pantalla + cámara** a la vez, en dos archivos sincronizados con el mismo audio. La cámara se graba en su modo de máxima resolución y, a igual resolución, el de más FPS.
+  - Si la cámara entrega MJPEG (la Osmo: 3840×2160 a 30 fps) se guarda **tal cual, sin recodificar**, en `.mov` y a FPS constantes: calidad original y casi sin costo, así la pantalla sigue a 60 fps aunque se graben las dos. Pesa ~650 MB/min en 4K.
+  - Solo cámara con calidad «Ligera» la recodifica a H.264 (`.mp4`).
 - Audio del sistema y micrófono, mezclados.
 - App, CLI y MCP comparten estado: lo que inicia uno lo puede detener otro.
 
@@ -29,7 +32,7 @@ npx @tauri-apps/cli@2 build               # instalador en target/release/bundle/
 ## CLI
 
 ```sh
-grabador start [--fps 60] [--quality maxima|alta] [--monitor 0] [--audio "Dispositivo"]... [--no-audio] [--name x]
+grabador start [--source pantalla|camara|ambas] [--camera "OsmoPocket4"] [--fps 60] [--quality maxima|alta] [--monitor 0] [--audio "Dispositivo"]... [--no-audio] [--name x]
 grabador stop                 # detiene y devuelve la ruta del MP4
 grabador record 10            # graba 10 s y espera el archivo
 grabador status
@@ -37,8 +40,11 @@ grabador screenshot
 grabador list [-n 10]
 grabador devices              # dispositivos de audio
 grabador monitors             # monitores y el que se grabaría ahora
-grabador config [--fps ...] [--monitor 1 | --follow-mouse]   # valores por defecto
+grabador cameras              # cámaras y el modo (máx. resolución y FPS) con que se grabarían
+grabador config [--source ambas] [--camera ...] [--fps ...] [--monitor 1 | --follow-mouse]   # valores por defecto
 ```
+
+Con `ambas` se guardan `nombre.mp4` (pantalla) y `nombre_camara.mov` (cámara); `stop` los devuelve en `last_file` y `last_camera_file`.
 
 ## MCP
 
@@ -46,6 +52,6 @@ grabador config [--fps ...] [--monitor 1 | --follow-mouse]   # valores por defec
 claude mcp add grabador -s user -- grabador mcp
 ```
 
-Herramientas: `start_recording`, `stop_recording`, `record_clip`, `recording_status`, `take_screenshot`, `list_recordings`, `list_audio_devices`, `list_monitors`.
+Herramientas: `start_recording`, `stop_recording`, `record_clip`, `recording_status`, `take_screenshot`, `list_recordings`, `list_audio_devices`, `list_monitors`, `list_cameras`. `start_recording` y `record_clip` aceptan `source` y `camera`.
 
 Las grabaciones se guardan en `~/Videos/Grabador`; el estado y la configuración, en `%LOCALAPPDATA%\tech.jaimeaza.grabador`.

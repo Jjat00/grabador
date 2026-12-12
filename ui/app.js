@@ -9,6 +9,7 @@ const SYSTEM_HINT = /desktop|stereo|estéreo|mix|loopback|what u hear|virtual au
 let cfg = {};
 let state = { status: "idle" };
 let monitors = [];
+let cameras = [];
 let lastFile;
 let busy = false;
 let flashTimer;
@@ -23,12 +24,23 @@ const basename = (p) => p.split(/[\\/]/).pop();
 const isActive = (s) => ["starting", "recording", "finishing"].includes(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Monitor que se graba (o se grabaría) y su resolución nativa.
+// Fuente que se graba ahora (o se grabaría): pantalla, camara o ambas.
+const source = () => (isActive(state.status) && state.source) || cfg.source || "pantalla";
+const usesCamera = () => source() !== "pantalla";
+
+// Cámara elegida (o la primera) y su modo máximo.
+function camera() {
+  if (isActive(state.status) && state.camera_mode) return { name: state.camera, best: state.camera_mode };
+  return cameras.find((c) => c.name === cfg.camera) ?? cameras[0];
+}
+const camMode = (c) => (c?.best ? `${c.best.width}×${c.best.height}·${Math.round(c.best.fps)}` : "");
+
+// Lo que se graba (o se grabaría) a su resolución nativa.
 function resolution() {
   const m = monitors.find((m) => m.index === state.target);
-  if (!m) return "";
-  const size = `${m.width}×${m.height}`;
-  return monitors.length > 1 ? `MONITOR ${m.index + 1} · ${size}` : size;
+  const screen = m ? (monitors.length > 1 ? `MONITOR ${m.index + 1} · ` : "") + `${m.width}×${m.height}` : "";
+  const cam = camMode(camera());
+  return { pantalla: screen, camara: cam ? `CÁM ${cam}` : "", ambas: [m && `${m.width}×${m.height}`, cam && `CÁM ${cam}`].filter(Boolean).join(" + ") }[source()];
 }
 
 // Mensaje temporal en la línea de info: "error" u "ok".
@@ -73,11 +85,32 @@ async function showFrame(data) {
   }
 }
 
+// Con "ambas", la cámara va en miniatura sobre la pantalla.
+async function showPip(data) {
+  const bytes = new Uint8Array(data ?? []);
+  const pip = $("pip");
+  if (!bytes.length) return;
+  const old = pip.src;
+  pip.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+  await pip.decode().catch(() => {});
+  if (old) URL.revokeObjectURL(old);
+}
+
+// Lee el cuadro más reciente en cuanto termina de mostrar el anterior (~30 fps).
+async function previewLoop() {
+  await refreshPreview();
+  setTimeout(previewLoop, 15);
+}
+
 async function refreshPreview() {
   if (previewBusy) return;
   previewBusy = true;
-  try { await showFrame(await invoke("live_preview")); }
-  catch { /* sin vista previa: se queda la anterior */ }
+  const src = source();
+  try {
+    await showFrame(await invoke("live_preview", { camera: src === "camara" }));
+    $("pip").classList.toggle("hidden", src !== "ambas");
+    if (src === "ambas") await showPip(await invoke("live_preview", { camera: true }));
+  } catch { /* sin vista previa: se queda la anterior */ }
   previewBusy = false;
 }
 
@@ -99,7 +132,7 @@ async function saveConfig(patch) {
 }
 
 function segPatch(key, v) {
-  if (key === "quality") return { quality: v };
+  if (key === "quality" || key === "source") return { [key]: v };
   if (key === "monitor") return v === "auto" ? { follow_mouse: true } : { follow_mouse: false, monitor: Number(v) };
   return { [key]: Number(v) };
 }
@@ -128,6 +161,20 @@ async function loadAudio() {
 ["sys", "mic"].forEach((id) => $(id).addEventListener("change", () => {
   saveConfig({ audio: [...new Set([$("sys").value, $("mic").value].filter(Boolean))] });
 }));
+
+// Cámaras con su modo máximo. Se vuelve a sondear cada poco por si conectas una.
+async function loadCameras() {
+  if (document.activeElement === $("cam") || isActive(state.status)) return;
+  cameras = await invoke("cameras").catch(() => []);
+  const el = $("cam");
+  el.innerHTML = "";
+  if (!cameras.length) el.add(new Option("Sin cámaras", ""));
+  cameras.forEach((c) => el.add(new Option(c.best ? `${c.name} · ${camMode(c)}` : c.name, c.name)));
+  el.value = camera()?.name ?? "";
+  render();
+}
+
+$("cam").addEventListener("change", () => saveConfig({ camera: $("cam").value }));
 
 // Se vuelve a llamar cada pocos segundos por si conectas o desconectas una pantalla.
 async function loadMonitors() {
@@ -173,13 +220,20 @@ function render() {
   $("rec").disabled = busy || s === "starting" || s === "finishing";
   $("shot").disabled = busy;
   $("res").textContent = resolution();
+  if ($("camCell").classList.contains("hidden") === usesCamera()) {
+    $("camCell").classList.toggle("hidden", !usesCamera());
+    fitWindow();
+  }
 
   if ($("meta").className === "meta") {
     const audio = (state.audio ?? cfg.audio ?? []).length;
+    const cam = camera()?.best;
+    const camCopy = cam?.format === "mjpeg" && (cfg.quality !== "alta" || source() === "ambas");
+    const fps = { pantalla: `${state.fps ?? cfg.fps} FPS`, camara: `${Math.round(cam?.fps ?? 30)} FPS`, ambas: `${state.fps ?? cfg.fps}+${Math.round(cam?.fps ?? 30)} FPS` }[source()];
     $("meta").textContent = [
-      `${state.fps ?? cfg.fps} FPS`,
-      (state.encoder ?? cfg.encoder ?? "H264").toUpperCase(),
-      cfg.quality === "alta" ? "LIGERA" : "CALIDAD MÁX",
+      fps,
+      source() === "camara" && camCopy ? "MJPEG ORIGINAL" : (state.encoder ?? cfg.encoder ?? "H264").toUpperCase(),
+      source() === "ambas" && camCopy ? "CÁM ORIGINAL" : cfg.quality === "alta" ? "LIGERA" : "CALIDAD MÁX",
       audio ? `AUDIO ×${audio}` : "SIN AUDIO",
     ].join(" · ");
   }
@@ -227,7 +281,7 @@ $("pin").onclick = async () => {
 (async () => {
   cfg = await invoke("get_config");
   paintSegments();
-  await Promise.all([loadAudio(), loadMonitors(), poll()]);
+  await Promise.all([loadAudio(), loadMonitors(), loadCameras(), poll()]);
   // Esperar el primer cuadro (máx. ~2 s) para mostrar la ventana ya con su tamaño final.
   for (let i = 0; i < 10 && !$("preview").naturalWidth; i++) {
     await refreshPreview();
@@ -237,7 +291,8 @@ $("pin").onclick = async () => {
   await win.center();
   await win.show();
   setInterval(poll, 500);
-  setInterval(refreshPreview, 250);
+  previewLoop();
   setInterval(loadMonitors, 3000);
+  setInterval(loadCameras, 10000);
   tick();
 })();

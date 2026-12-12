@@ -15,7 +15,10 @@ fn rec_props(extra: Value) -> Value {
         "monitor": { "type": "integer", "description": "Monitor index from list_monitors. Omit = user default (usually the monitor under the mouse pointer)." },
         "audio": { "type": "array", "items": { "type": "string" },
                    "description": "Audio device names from list_audio_devices. [] = no audio. Omit = user default." },
-        "name": { "type": "string", "description": "Output file name without extension." }
+        "name": { "type": "string", "description": "Output file name without extension." },
+        "source": { "type": "string", "enum": ["pantalla", "camara", "ambas"],
+                    "description": "What to record: pantalla = screen, camara = camera only, ambas = screen + camera as two synchronized MP4s (camera file ends in _camara). Omit = user default." },
+        "camera": { "type": "string", "description": "Camera name from list_cameras. Omit = user default (first camera)." }
     });
     if let (Some(p), Some(e)) = (props.as_object_mut(), extra.as_object()) {
         p.extend(e.clone());
@@ -26,13 +29,13 @@ fn rec_props(extra: Value) -> Value {
 fn tools() -> Value {
     json!([
         { "name": "start_recording",
-          "description": "Start recording the screen at native resolution in the background (GPU-encoded MP4). Returns immediately; call stop_recording to finish.",
+          "description": "Start recording the screen and/or a camera (camera at its maximum resolution and FPS) in the background (GPU-encoded MP4). Returns immediately; call stop_recording to finish.",
           "inputSchema": { "type": "object", "properties": rec_props(json!({})) } },
         { "name": "stop_recording",
-          "description": "Stop the current recording. Returns the final MP4 path in last_file.",
+          "description": "Stop the current recording. Returns the final MP4 path in last_file (and last_camera_file when recording screen + camera).",
           "inputSchema": { "type": "object", "properties": {} } },
         { "name": "record_clip",
-          "description": "Record the screen for a fixed number of seconds and wait until the MP4 is ready.",
+          "description": "Record the screen and/or a camera for a fixed number of seconds and wait until the MP4 is ready.",
           "inputSchema": { "type": "object", "required": ["seconds"],
                            "properties": rec_props(json!({ "seconds": { "type": "number", "description": "Clip length in seconds." } })) } },
         { "name": "recording_status",
@@ -48,6 +51,9 @@ fn tools() -> Value {
           "inputSchema": { "type": "object", "properties": { "limit": { "type": "integer", "description": "Default 10." } } } },
         { "name": "list_audio_devices",
           "description": "List audio input devices usable in the audio parameter.",
+          "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "list_cameras",
+          "description": "List connected cameras and the mode each would be recorded at (max resolution, then max FPS).",
           "inputSchema": { "type": "object", "properties": {} } },
         { "name": "list_monitors",
           "description": "List monitors (index, position, native resolution) and which one would be recorded right now.",
@@ -75,6 +81,7 @@ fn call(params: &Value, worker: &Path) -> Value {
         "recording_status" => text(Ok(core::status())),
         "list_recordings" => text(Ok(core::list_recordings(args["limit"].as_u64().unwrap_or(10) as usize))),
         "list_audio_devices" => text(core::audio_devices()),
+        "list_cameras" => text(core::camera::cameras()),
         "list_monitors" => text(Ok(json!({ "monitors": core::monitors(), "current": core::target_monitor() }))),
         "take_screenshot" => {
             let monitor = args["monitor"].as_u64().map(|m| m as u32);
@@ -107,7 +114,7 @@ pub fn serve(worker: PathBuf) {
                 "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "grabador", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Screen recorder for Windows. Use record_clip for fixed-length captures, or start_recording + stop_recording. Files are saved as MP4 at native resolution."
+                "instructions": "Screen and camera recorder for Windows. Use record_clip for fixed-length captures, or start_recording + stop_recording. source picks screen, camera or both. Files are saved as MP4 at native resolution (cameras at their max resolution and FPS)."
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools() })),

@@ -42,6 +42,8 @@ enum Cmd {
     Devices,
     /// Monitores disponibles y el que se grabaría ahora
     Monitors,
+    /// Cámaras conectadas y el modo (máxima resolución y FPS) con que se grabarían
+    Cameras,
     /// Ver o cambiar los valores por defecto
     Config {
         #[command(flatten)]
@@ -73,6 +75,12 @@ struct BaseArgs {
     /// Grabar sin audio
     #[arg(long)]
     no_audio: bool,
+    /// pantalla, camara o ambas (dos archivos sincronizados)
+    #[arg(long, value_parser = ["pantalla", "camara", "ambas"])]
+    source: Option<String>,
+    /// Nombre de la cámara (por defecto: la primera). Ver: grabador cameras
+    #[arg(long)]
+    camera: Option<String>,
     /// Carpeta de salida
     #[arg(long)]
     out: Option<String>,
@@ -107,6 +115,8 @@ impl RecArgs {
             out_dir: self.base.out,
             name: self.name,
             duration: None,
+            source: self.base.source,
+            camera: self.base.camera,
         }
     }
 }
@@ -138,8 +148,11 @@ fn main() {
             "monitors": core::monitors(),
             "current": core::target_monitor(),
         }))),
+        Cmd::Cameras => print(core::camera::cameras()),
         Cmd::Config { base: args, follow_mouse } => {
             let mut cfg = core::get_config();
+            cfg.source = args.source.clone().unwrap_or(cfg.source);
+            cfg.camera = args.camera.clone().unwrap_or(cfg.camera);
             if let Some(audio) = args.audio() {
                 cfg.audio = audio;
             }

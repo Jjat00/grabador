@@ -32,6 +32,7 @@
     <section class="hero">
       <div id="screen" class="screen">
         <img id="preview" alt="">
+        <img id="pip" class="pip hidden" alt="">
         <div class="screen-top">
           <span id="chip" class="chip"><i></i><b>Listo</b></span>
           <span id="res" class="tag"></span>
@@ -61,6 +62,18 @@
     </section>
 
     <section id="settings" class="bento">
+      <div class="cells">
+        <div class="cell">
+          <span class="label">Fuente</span>
+          <div class="seg" data-key="source">
+            <button data-v="pantalla">Pantalla</button><button data-v="camara">Cámara</button><button data-v="ambas">Ambas</button>
+          </div>
+        </div>
+        <label id="camCell" class="cell hidden">
+          <span class="label">Cámara</span>
+          <select id="cam"></select>
+        </label>
+      </div>
       <div class="cells">
         <div class="cell">
           <span class="label">FPS</span>

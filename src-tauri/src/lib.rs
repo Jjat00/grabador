@@ -1,9 +1,9 @@
-use grabador_core::{self as core, Config, Monitor, Options, PreviewStream, Recording, State};
+use grabador_core::{self as core, Camera, Config, Monitor, Options, PreviewStream, PreviewTarget, Recording, State};
 use serde::Serialize;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager};
 
@@ -26,18 +26,25 @@ fn explorer(arg: String) -> Res<()> {
     Command::new("explorer").raw_arg(arg).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Mantiene la vista previa en vivo mientras no se graba: sigue al monitor
-/// elegido (o al del puntero) y se pausa con la ventana minimizada.
+/// Mantiene la vista previa en vivo mientras no se graba: sigue a la fuente
+/// elegida (pantalla, cámara o ambas) y se pausa con la ventana minimizada.
+/// Al empezar a grabar suelta la cámara, que solo la puede abrir un proceso.
 fn keep_preview(app: AppHandle) {
     let mut stream: Option<PreviewStream> = None;
+    let mut cameras: Vec<String> = vec![];
+    let mut cameras_at: Option<Instant> = None;
     loop {
+        if cameras_at.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+            cameras = core::camera::camera_names().unwrap_or_default();
+            cameras_at = Some(Instant::now());
+        }
         let minimized = app.get_webview_window("main").is_some_and(|w| w.is_minimized().unwrap_or(false));
-        let wanted = (!minimized && !core::status().is_active()).then(core::target_monitor);
-        if stream.as_mut().is_some_and(|s| Some(s.monitor()) != wanted || !s.alive()) {
+        let wanted = (!minimized && !core::status().is_active()).then(|| PreviewTarget::current(&cameras));
+        if stream.as_mut().is_some_and(|s| Some(s.target()) != wanted.as_ref() || !s.alive()) {
             stream = None;
         }
-        if let (None, Some(monitor)) = (&stream, wanted) {
-            stream = PreviewStream::start(monitor).ok();
+        if let (None, Some(target)) = (&stream, wanted) {
+            stream = PreviewStream::start(target).ok();
         }
         std::thread::sleep(Duration::from_millis(300));
     }
@@ -79,6 +86,12 @@ async fn devices() -> Res<Vec<String>> {
     blocking(core::audio_devices).await
 }
 
+/// Cámaras conectadas con el modo en que se grabarían (tarda ~0,5 s: sondea cada una).
+#[tauri::command]
+async fn cameras() -> Res<Vec<Camera>> {
+    blocking(core::camera::cameras).await
+}
+
 #[tauri::command]
 async fn start() -> Res<State> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -95,10 +108,10 @@ async fn screenshot() -> Res<String> {
     blocking(|| core::screenshot(None)).await
 }
 
-/// Cuadro actual de la vista previa (JPEG); vacío si todavía no hay.
+/// Cuadro actual de la vista previa de la pantalla o de la cámara (JPEG); vacío si todavía no hay.
 #[tauri::command]
-fn live_preview() -> Response {
-    Response::new(core::live_preview().unwrap_or_default())
+fn live_preview(camera: bool) -> Response {
+    Response::new(core::live_preview(camera).unwrap_or_default())
 }
 
 #[tauri::command]
@@ -131,7 +144,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            status, get_config, set_config, monitors, devices, start, stop, screenshot, live_preview, recordings,
+            status, get_config, set_config, monitors, devices, cameras, start, stop, screenshot, live_preview, recordings,
             open_file, reveal, open_folder
         ])
         .run(tauri::generate_context!())
