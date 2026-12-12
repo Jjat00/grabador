@@ -377,6 +377,16 @@ pub fn audio_devices() -> Result<Vec<String>> {
     camera::device_names("audio")
 }
 
+/// Dispositivos de audio para la grabación. Los que no estén conectados
+/// (p. ej. el micrófono de una cámara USB desenchufada) se omiten para que
+/// la grabación siga sin ellos en vez de fallar.
+fn resolve_audio(wanted: Vec<String>) -> Vec<String> {
+    match audio_devices() {
+        Ok(connected) if !wanted.is_empty() => wanted.into_iter().filter(|d| connected.contains(d)).collect(),
+        _ => wanted,
+    }
+}
+
 fn check_source(source: &str) -> Result<String> {
     let s = source.to_lowercase().replace('á', "a");
     SOURCES
@@ -543,7 +553,7 @@ pub fn start(opts: Options, worker_exe: &Path) -> Result<State> {
         quality: opts.quality.unwrap_or(cfg.quality),
         monitor,
         camera,
-        audio: opts.audio.unwrap_or(cfg.audio),
+        audio: resolve_audio(opts.audio.unwrap_or(cfg.audio)),
         out_dir: opts.out_dir.unwrap_or(cfg.out_dir),
         duration: opts.duration,
         name: opts.name.unwrap_or_else(|| chrono::Local::now().format(&format!("{prefix}_%Y-%m-%d_%H-%M-%S")).to_string()),
