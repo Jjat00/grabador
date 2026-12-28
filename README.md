@@ -3,11 +3,14 @@
 Grabador de pantalla y cámara para Windows en alta resolución: app de escritorio minimalista, CLI y servidor MCP para agentes.
 
 - Resolución nativa, 30/60 FPS, codificación por GPU (NVENC, Quick Sync o AMF; si no hay, x264) → MP4.
+  - Con Quick Sync (Intel) la pantalla va por GPU de punta a punta, sin pasar por la CPU; si no se puede, vuelve sola a la ruta por CPU.
+  - ffmpeg corre con prioridad alta y fuera del «modo de eficiencia» de Windows 11, para que en CPUs híbridas no lo manden a los núcleos lentos.
+  - El audio tiene búfer grande y se corrige con sus marcas de tiempo: si se pierde un trozo, queda silencio en vez de desincronizar el resto.
 - Vista previa en vivo dentro de la app, también antes de grabar.
 - Modo **Auto**: graba (y previsualiza) el monitor donde está el puntero; o fija uno.
 - Recuadro rojo sutil alrededor del monitor que se graba; **no sale en el video** (`WDA_EXCLUDEFROMCAPTURE`).
 - **Cámaras** (webcam, USB como la DJI Osmo, virtuales): graba solo la cámara o **pantalla + cámara** a la vez, en dos archivos sincronizados con el mismo audio. La cámara se graba en su modo de máxima resolución y, a igual resolución, el de más FPS.
-  - Si la cámara entrega MJPEG (la Osmo: 3840×2160 a 30 fps) se guarda **tal cual, sin recodificar**, en `.mov` y a FPS constantes: calidad original y casi sin costo, así la pantalla sigue a 60 fps aunque se graben las dos. Pesa ~650 MB/min en 4K.
+  - Si la cámara entrega MJPEG (la Osmo: 3840×2160 a 30 fps) se guarda **tal cual, sin recodificar**, en `.mov`, con los cuadros alineados a 30 fps según su hora real (sin desfase con el audio aunque se pierda alguno) y el color marcado (BT.709): calidad original y casi sin costo, así la pantalla sigue a 60 fps aunque se graben las dos. Pesa ~650 MB/min en 4K.
   - Solo cámara con calidad «Ligera» la recodifica a H.264 (`.mp4`).
 - Audio del sistema y micrófono, mezclados.
 - App, CLI y MCP comparten estado: lo que inicia uno lo puede detener otro.
