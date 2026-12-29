@@ -131,18 +131,19 @@ let drawnAt = 0;
 const look = () => (cfg.look ? { id: cfg.look, strength: cfg.look_strength } : null);
 
 function drawLook(now) {
-  const view = $("look");
-  const wanted = cameraView && look();
-  if (now - drawnAt > 30) {
-    drawnAt = now;
-    const filtered = wanted && cameraView.naturalWidth && renderer.draw(cameraView, cameraView.naturalWidth, cameraView.naturalHeight, wanted);
-    view.classList.toggle("hidden", !filtered);
-    view.classList.toggle("pip", cameraView === $("pip"));
-    if (filtered) {
-      if (view.width !== filtered.width || view.height !== filtered.height) Object.assign(view, { width: filtered.width, height: filtered.height });
-      view.getContext("2d").drawImage(filtered, 0, 0);
-    }
-  }
+  if (now - drawnAt <= 30) return; // la vista previa llega a 30 fps
+  drawnAt = now;
+  const view = $("look"), wanted = look(), { naturalWidth: w = 0, naturalHeight: h = 0 } = cameraView ?? {};
+  // Solo los píxeles que se ven: al grabar, la GPU es para la grabación. En la
+  // miniatura, no menos de la mitad del original, o se vería dentada.
+  const shown = wanted && w ? Math.max(cameraView.clientWidth * devicePixelRatio, cameraView === $("pip") ? w / 2 : 0) : 0;
+  const k = Math.min(1, shown / (w || 1));
+  const filtered = shown && renderer.draw(cameraView, Math.round(w * k), Math.round(h * k), wanted);
+  view.classList.toggle("hidden", !filtered);
+  if (!filtered) return;
+  view.classList.toggle("pip", cameraView === $("pip"));
+  if (view.width !== filtered.width || view.height !== filtered.height) Object.assign(view, { width: filtered.width, height: filtered.height });
+  view.getContext("2d").drawImage(filtered, 0, 0);
 }
 
 async function toggleLooks(open = $("looks").classList.contains("hidden")) {
