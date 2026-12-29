@@ -372,11 +372,16 @@ pub fn cursor_monitor() -> Option<u32> {
 /// Monitor a grabar: el del puntero si `follow_mouse`, si no el configurado.
 pub fn target_monitor() -> u32 {
     let cfg = get_config();
-    if cfg.follow_mouse {
-        cursor_monitor().unwrap_or(cfg.monitor)
-    } else {
-        cfg.monitor
+    let chosen = cfg.follow_mouse.then(cursor_monitor).flatten().unwrap_or(cfg.monitor);
+    connected(chosen, &monitors())
+}
+
+/// El monitor elegido o, si está desconectado, el principal (el que está en 0, 0).
+fn connected(chosen: u32, monitors: &[Monitor]) -> u32 {
+    if monitors.is_empty() || monitors.iter().any(|m| m.index == chosen) {
+        return chosen;
     }
+    monitors.iter().find(|m| (m.x, m.y) == (0, 0)).unwrap_or(&monitors[0]).index
 }
 
 // ---------- configuración ----------
@@ -1235,6 +1240,14 @@ fn remux(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unplugged_monitor_falls_back_to_the_main_one() {
+        let m = |index, x| Monitor { index, x, y: 0, width: 1920, height: 1080 };
+        assert_eq!(connected(1, &[m(0, 0)]), 0);
+        assert_eq!(connected(2, &[m(0, -1920), m(1, 0)]), 1);
+        assert_eq!(connected(1, &[m(0, 0), m(1, 1920)]), 1);
+    }
 
     #[test]
     fn osmo_voice_is_compensated() {
