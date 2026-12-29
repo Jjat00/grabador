@@ -7,8 +7,10 @@
 pub mod camera;
 pub mod editor;
 pub mod looks;
+mod mov;
 mod overlay;
 mod preview;
+pub mod vertical;
 
 pub use camera::{Camera, CameraMode};
 pub use preview::{PreviewStream, PreviewTarget};
@@ -84,6 +86,9 @@ fn preview_file(recording: bool, camera: bool) -> PathBuf {
 // Sin app, se escribe el archivo (lo lee [`live_preview`]).
 const PREVIEW_FPS: u32 = 30;
 const PREVIEW_SCALE: &str = "fps=30,scale=w='min(1280,iw)':h=-2:flags=fast_bilinear,format=yuvj420p";
+/// La de la cámara, sin reducir el color: así las barras de la imagen vertical caen
+/// justo en el borde de un bloque y se quitan sin recodificar (ver [`vertical`]).
+const CAMERA_PREVIEW_SCALE: &str = "fps=30,scale=w='min(1280,iw)':h=-2:flags=fast_bilinear,format=yuvj444p";
 const PREVIEW_CODEC: [&str; 4] = ["-c:v", "mjpeg", "-q:v", "5"];
 
 fn ports_file() -> PathBuf {
@@ -647,13 +652,13 @@ fn build_args(job: &Job, part: Part, output: &Path, gpu: bool, clock: &Clock) ->
             a.extend(clock.arrival_offset(name));
             a.extend(camera::input_args(name, mode, copy));
             if copy {
-                a.extend(["-filter_complex".into(), format!("[0:v]{PREVIEW_SCALE}[pc]")]);
+                a.extend(["-filter_complex".into(), format!("[0:v]{CAMERA_PREVIEW_SCALE}[pc]")]);
                 a.extend(["-map", "0:v", "-c:v", "copy"].map(String::from));
             } else {
                 // Las cámaras dan marcas de tiempo irregulares: FPS constante para editar sin tirones.
                 let fps = clean_fps(&mode.fps);
                 a.extend(["-filter_complex".into(), format!(
-                    "[0:v]split=2[rc][qc];[rc]setpts='({})/TB',fps={fps},format={pix}[vc];[qc]{PREVIEW_SCALE}[pc]",
+                    "[0:v]split=2[rc][qc];[rc]setpts='({})/TB',fps={fps},format={pix}[vc];[qc]{CAMERA_PREVIEW_SCALE}[pc]",
                     steady_time(&fps)
                 )]);
                 a.extend(["-map".into(), "[vc]".into()]);
@@ -1127,6 +1132,11 @@ fn worker(job: &Job) -> Result<()> {
             remux(&ff, mkv, cut_audio.as_deref(), dest, cfr.as_deref(), start, job.duration, look)
         })
         .collect();
+    // Con la cámara en vertical, el archivo queda vertical, sin las barras negras.
+    // Si algo falla queda el video completo, con ellas.
+    if let Some(cam) = job.camera.as_ref().and(finals.last()) {
+        let _ = vertical::crop_video(cam);
+    }
     // El audio suelto solo sobra si quedó dentro de todos los archivos finales.
     if let Some(a) = &cut_audio {
         let _ = fs::remove_file(a);

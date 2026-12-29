@@ -12,3 +12,7 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# Recorta la vista previa vertical cuadro por cuadro (core/src/vertical.rs).
+[profile.release.package.grabador-core]
+opt-level = 3
