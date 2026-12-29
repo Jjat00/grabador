@@ -452,6 +452,11 @@ fn screen_source(monitor: u32, fps: u32) -> String {
     format!("{},hwdownload,format=bgra", ddagrab(monitor, fps))
 }
 
+/// `scale_qsv` convierte la pantalla a BT.709 en rango limitado, pero deja la
+/// etiqueta del RGB de origen (rango completo): los reproductores que le hacen
+/// caso mostraban grises en vez de negros.
+const SCREEN_COLOR: &str = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
+
 /// Pantalla por GPU de punta a punta para Quick Sync: los cuadros de ddagrab
 /// (texturas D3D11) se mapean a QSV, que convierte a NV12 y codifica sin pasar
 /// por la CPU. La vista previa también se reduce en la GPU y solo se bajan 1280 px.
@@ -467,8 +472,8 @@ fn screen_graph_qsv(monitor: u32, fps: u32, clock: &Clock) -> String {
         })
         .unwrap_or((1280, 720));
     format!(
-        "{},{},hwmap=derive_device=qsv,format=qsv,split=2[gs][qs];[gs]scale_qsv=format=nv12[vs];\
-         [qs]scale_qsv=w={w}:h={h}:format=nv12,hwdownload,format=nv12,fps={PREVIEW_FPS},format=yuvj420p[ps]",
+        "{},{},hwmap=derive_device=qsv,format=qsv,split=2[gs][qs];[gs]scale_qsv=format=nv12,{SCREEN_COLOR}[vs];\
+         [qs]scale_qsv=w={w}:h={h}:format=nv12,hwdownload,format=nv12,{SCREEN_COLOR},fps={PREVIEW_FPS},format=yuvj420p[ps]",
         ddagrab(monitor, fps),
         clock.screen_setpts(fps)
     )
