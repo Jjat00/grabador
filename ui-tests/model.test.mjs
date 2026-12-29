@@ -120,3 +120,14 @@ test("el nivel automático queda entre el ruido y la voz", () => {
   const level = m.autoLevel([...Array(50).fill(amp(0.004)), ...Array(50).fill(amp(0.4))]);
   assert.ok(level > 0.01 && level < 0.1, String(level));
 });
+
+test("un clic suelto no parte un silencio, una palabra corta sí", () => {
+  const p = sample();
+  const peaks = Array(167).fill(200);
+  peaks.fill(5, 50, 100);
+  peaks.fill(200, 70, 73); // 0,06 s
+  const quiet = () => m.silences(p, m.find(p, "s"), peaks, { level: 0.02, min: 0.3, margin: 0 }).length;
+  assert.equal(quiet(), 1);
+  peaks.fill(200, 70, 80); // 0,2 s
+  assert.equal(quiet(), 2);
+});

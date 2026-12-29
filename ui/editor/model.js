@@ -174,6 +174,19 @@ export function setSpeed(p, ids, speed) {
   }
 }
 
+/** true por cada pico callado. Un golpe suelto (un clic) entre pausas también cuenta. */
+function quietPeaks(peaks, from, to, limit) {
+  const BLIP = 5, PAUSE = 10; // 0,1 s y 0,2 s
+  const runs = [];
+  for (let i = from; i < to; i++) {
+    const quiet = peaks[i] < limit, last = runs[runs.length - 1];
+    if (last?.quiet === quiet) last.n++;
+    else runs.push({ quiet, n: 1 });
+  }
+  const pause = (r) => r?.quiet && r.n >= PAUSE;
+  return runs.flatMap((r, i) => Array(r.n).fill(r.quiet || (r.n < BLIP && pause(runs[i - 1]) && pause(runs[i + 1]))));
+}
+
 /**
  * Silencios de un clip, en cuadros de la línea de tiempo. `level` (0-1) es el
  * volumen bajo el que se considera silencio; `min` y `margin`, segundos.
@@ -183,11 +196,11 @@ export function silences(p, c, peaks, { level, min, margin }) {
   const from = Math.floor(c.in * RATE);
   const to = Math.min(peaks.length, Math.ceil((c.in + sourceTime(p, c, c.frames)) * RATE));
   const limit = Math.sqrt(level) * 255; // los picos vienen con raíz
+  const quiet = quietPeaks(peaks, from, to, limit);
   const out = [];
   let start = null;
   for (let i = from; i <= to; i++) {
-    const quiet = i < to && peaks[i] < limit;
-    if (quiet) start ??= i;
+    if (quiet[i - from]) start ??= i;
     else if (start !== null) {
       const a = start === from ? start / RATE : start / RATE + margin; // al borde del clip no hay voz que cuidar
       const b = i === to ? i / RATE : i / RATE - margin;
