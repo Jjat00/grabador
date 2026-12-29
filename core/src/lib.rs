@@ -6,6 +6,7 @@
 
 pub mod camera;
 pub mod editor;
+pub mod looks;
 mod overlay;
 mod preview;
 
@@ -128,6 +129,10 @@ pub struct Config {
     pub source: String,
     /// Nombre DirectShow de la cámara; vacío = la primera conectada
     pub camera: String,
+    /// Filtro de color de la cámara (ver [`looks`]); vacío = ninguno
+    pub look: String,
+    /// Intensidad del filtro, 0-1
+    pub look_strength: f64,
 }
 
 impl Default for Config {
@@ -142,6 +147,8 @@ impl Default for Config {
             encoder: None,
             source: "pantalla".into(),
             camera: String::new(),
+            look: String::new(),
+            look_strength: 1.0,
         }
     }
 }
@@ -169,6 +176,8 @@ struct Job {
     /// `None` = no se graba la pantalla
     monitor: Option<u32>,
     camera: Option<(String, CameraMode)>,
+    /// Queda anotado en el video de la cámara; no cambia la imagen.
+    look: Option<looks::Look>,
     audio: Vec<String>,
     out_dir: String,
     duration: Option<f64>,
@@ -719,6 +728,7 @@ pub fn start(opts: Options, worker_exe: &Path) -> Result<State> {
         fps: opts.fps.unwrap_or(cfg.fps).clamp(1, 240),
         quality: opts.quality.unwrap_or(cfg.quality),
         monitor,
+        look: (camera.is_some() && !cfg.look.is_empty()).then(|| looks::Look { id: cfg.look, strength: cfg.look_strength }),
         camera,
         audio: resolve_audio(opts.audio.unwrap_or(cfg.audio)),
         out_dir: opts.out_dir.unwrap_or(cfg.out_dir),
@@ -1111,7 +1121,11 @@ fn worker(job: &Job) -> Result<()> {
     let finals: Vec<PathBuf> = outputs
         .iter()
         .zip(&finals_planned)
-        .map(|(mkv, (dest, cfr))| remux(&ff, mkv, cut_audio.as_deref(), dest, cfr.as_deref(), start, job.duration))
+        .enumerate()
+        .map(|(i, (mkv, (dest, cfr)))| {
+            let look = job.look.as_ref().filter(|_| i == outputs.len() - 1); // la cámara va al final
+            remux(&ff, mkv, cut_audio.as_deref(), dest, cfr.as_deref(), start, job.duration, look)
+        })
         .collect();
     // El audio suelto solo sobra si quedó dentro de todos los archivos finales.
     if let Some(a) = &cut_audio {
@@ -1193,6 +1207,7 @@ fn encode_audio(ff: &Path, mka: &Path, start: Option<f64>, duration: Option<f64>
 /// Une video (MKV) y audio ya cortado ([`encode_audio`]) en un MP4/MOV sin recodificar. Con `cfr_fps`, alinea las marcas de tiempo de
 /// la cámara (ver [`camera_setts`]). Si falla, el MKV sigue siendo válido.
 /// `start` (reloj común de la grabación) pasa a ser el cero del archivo final.
+#[allow(clippy::too_many_arguments)]
 fn remux(
     ff: &Path,
     mkv: &Path,
@@ -1201,6 +1216,7 @@ fn remux(
     cfr_fps: Option<&str>,
     start: Option<f64>,
     duration: Option<f64>,
+    look: Option<&looks::Look>,
 ) -> PathBuf {
     let mut cmd = hidden(ff);
     cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
@@ -1218,6 +1234,9 @@ fn remux(
     cmd.args(["-c", "copy"]);
     if let Some(d) = duration {
         cmd.args(["-t", &d.to_string()]);
+    }
+    if let Some(look) = look {
+        cmd.args(["-metadata", &format!("comment={}", look.to_tag())]);
     }
     let mut flags = "+faststart";
     if let Some(fps) = cfr_fps {

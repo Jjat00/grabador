@@ -3,6 +3,7 @@
 
 use super::{run_ffmpeg, strings, FIX_LABEL};
 use crate::{app_dir, detect_encoder, encoder_args, ffmpeg, hidden, tool, Result};
+use crate::looks::Look;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -43,6 +44,8 @@ pub struct Media {
     /// Pantalla grabada por una versión anterior: en rango limitado pero con la
     /// etiqueta de rango completo (ver `SCREEN_COLOR` en lib.rs).
     pub mislabeled: bool,
+    /// Filtro elegido al grabar.
+    pub look: Option<Look>,
     #[serde(skip)]
     pix_fmt: String,
     #[serde(skip)]
@@ -131,7 +134,7 @@ fn plays_in_webview(m: &Media) -> bool {
 fn probe(path: &str) -> Result<Media> {
     let out = hidden(&tool("ffprobe")?)
         .args(["-v", "error", "-of", "json", "-show_entries"])
-        .arg("format=duration:stream=codec_type,codec_name,pix_fmt,color_range,color_space,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:stream_side_data=rotation")
+        .arg("format=duration:format_tags=comment:stream=codec_type,codec_name,pix_fmt,color_range,color_space,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:stream_side_data=rotation")
         .arg(path)
         .output()
         .map_err(|e| e.to_string())?;
@@ -150,6 +153,7 @@ fn parse_probe(path: &str, json: &serde_json::Value) -> Option<Media> {
         path: path.into(),
         has_audio: of("audio").is_some(),
         duration: number(&json["format"]["duration"]).unwrap_or(0.0),
+        look: json["format"]["tags"]["comment"].as_str().and_then(Look::from_tag),
         ..Default::default()
     };
     let Some(v) = of("video") else {

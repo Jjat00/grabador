@@ -6,6 +6,7 @@
 
 use super::{run_ffmpeg, strings, CANCELLED, FIX_LABEL};
 use crate::{detect_encoder, encoder_args, Result};
+use crate::looks::{self, Look};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,6 +67,7 @@ pub struct Layer {
     /// PNG en grises del tamaño de la capa (esquinas redondeadas).
     pub mask: Option<String>,
     pub opacity: f64,
+    pub look: Option<Look>,
     /// Cuadros de aparición y desaparición.
     pub fade_in: u64,
     pub fade_out: u64,
@@ -104,6 +106,7 @@ pub fn export(job: &ExportJob, cancel: &AtomicBool, progress: &(dyn Fn(f64) + Sy
 fn export_in(job: &ExportJob, tmp: &Path, cancel: &AtomicBool, progress: &(dyn Fn(f64) + Sync)) -> Result<()> {
     let encoder = detect_encoder()?;
     let chunks = chunks(job);
+    let looks = write_looks(job, tmp)?;
     let file = |i: usize| tmp.join(format!("{i:05}.mp4"));
 
     // El video es casi todo el trabajo (95 %); el audio y unir, el resto.
@@ -119,7 +122,7 @@ fn export_in(job: &ExportJob, tmp: &Path, cancel: &AtomicBool, progress: &(dyn F
                 if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let run = render_chunk(job, chunk, &encoder, &file(i), cancel, &mut |secs| {
+                let run = render_chunk(job, chunk, &looks, &encoder, &file(i), cancel, &mut |secs| {
                     let mut done = done.lock().unwrap();
                     done[i] = (secs * job.fps as f64).min((chunk.1 - chunk.0) as f64);
                     progress(done.iter().sum::<f64>() / job.frames as f64 * 0.95);
@@ -151,11 +154,31 @@ fn export_in(job: &ExportJob, tmp: &Path, cancel: &AtomicBool, progress: &(dyn F
         }
     }
     let joined = tmp.join("final.mp4");
-    args.extend(strings(&["-c:v", "copy", "-movflags", "+faststart", &joined.to_string_lossy()]));
+    // Sin los datos de los originales: la nota del filtro lo aplicaría dos veces.
+    args.extend(strings(&["-map_metadata", "-1", "-c:v", "copy", "-movflags", "+faststart", &joined.to_string_lossy()]));
     run_ffmpeg(&args, cancel, &mut |_| {})?;
     fs::rename(&joined, &job.output).map_err(|e| format!("No se pudo guardar {}: {e}", job.output))?;
     progress(1.0);
     Ok(())
+}
+
+/// Un `.cube` por cada filtro distinto del montaje, con su intensidad ya aplicada.
+fn write_looks(job: &ExportJob, tmp: &Path) -> Result<Vec<(Look, PathBuf)>> {
+    let mut out: Vec<(Look, PathBuf)> = vec![];
+    for look in job.layers.iter().filter_map(|l| l.look.as_ref()) {
+        if !out.iter().any(|(k, _)| k == look) {
+            let file = tmp.join(format!("filtro{}.cube", out.len()));
+            looks::write_cube(look, &file)?;
+            out.push((look.clone(), file));
+        }
+    }
+    Ok(out)
+}
+
+/// Ruta dentro de un grafo de ffmpeg: se escapa dos veces, como opción y como grafo.
+fn escape(path: &Path) -> String {
+    let option = path.to_string_lossy().replace('\\', "/").replace(':', "\\:").replace('\'', "\\'");
+    option.chars().flat_map(|c| r"\'[],;".contains(c).then_some('\\').into_iter().chain([c])).collect()
 }
 
 /// Tramos `[desde, hasta)` en cuadros. Se corta donde empieza o termina una capa,
@@ -192,12 +215,13 @@ fn chunks(job: &ExportJob) -> Vec<(u64, u64)> {
 fn render_chunk(
     job: &ExportJob,
     chunk: (u64, u64),
+    looks: &[(Look, PathBuf)],
     encoder: &str,
     out: &Path,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> Result<()> {
-    let (inputs, graph) = video_graph(job, chunk);
+    let (inputs, graph) = video_graph(job, chunk, looks);
     let mut args = inputs;
     args.extend(with_graph(&graph, &out.with_extension("txt"))?);
     let q = match job.quality.as_str() {
@@ -222,7 +246,7 @@ fn with_graph(graph: &str, file: &Path) -> Result<Vec<String>> {
 }
 
 /// Entradas y grafo de un tramo; la imagen final sale en `[out]`.
-fn video_graph(job: &ExportJob, (from, to): (u64, u64)) -> (Vec<String>, String) {
+fn video_graph(job: &ExportJob, (from, to): (u64, u64), looks: &[(Look, PathBuf)]) -> (Vec<String>, String) {
     let ExportJob { width, height, fps, .. } = job;
     let mut inputs = vec![];
     let mut count = 0;
@@ -242,6 +266,10 @@ fn video_graph(job: &ExportJob, (from, to): (u64, u64)) -> (Vec<String>, String)
             chain += &format!(",crop=iw*{cw:.5}:ih*{ch:.5}:iw*{left:.5}:ih*{top:.5}");
         }
         let alpha = l.still || l.mask.is_some() || l.opacity < 1.0 || l.fade_in > 0 || l.fade_out > 0;
+        if let Some((_, cube)) = l.look.as_ref().and_then(|look| looks.iter().find(|(k, _)| k == look)) {
+            // Ya al tamaño final: a 4K, el LUT sería lo más lento de todo.
+            chain += &format!(",scale={}:{}:flags=bicubic+accurate_rnd,format=gbrp,lut3d=file={}", l.width, l.height, escape(cube));
+        }
         chain += &format!(
             ",scale={}:{}:flags=bicubic+accurate_rnd:out_color_matrix=bt709:out_range=tv,setsar=1,format={}",
             l.width,
@@ -379,7 +407,7 @@ mod tests {
     fn layer(start: u64, frames: u64) -> Layer {
         Layer {
             path: "a.mp4".into(), still: false, mjpeg_width: None, mislabeled: false, start, frames, source_in: 1.0, speed: 1.0,
-            x: 0, y: 0, width: 1920, height: 1080, crop: [0.0; 4], mask: None, opacity: 1.0, fade_in: 0, fade_out: 0,
+            x: 0, y: 0, width: 1920, height: 1080, crop: [0.0; 4], mask: None, opacity: 1.0, look: None, fade_in: 0, fade_out: 0,
         }
     }
 
@@ -411,7 +439,7 @@ mod tests {
 
     #[test]
     fn chunk_starts_at_the_right_source_time() {
-        let (inputs, _) = video_graph(&job(2000, vec![layer(300, 1700)]), (900, 1800));
+        let (inputs, _) = video_graph(&job(2000, vec![layer(300, 1700)]), (900, 1800), &[]);
         let ss = inputs.iter().position(|a| a == "-ss").unwrap();
         assert_eq!(inputs[ss + 1], "20.99800"); // 1 s + 600 cuadros − 2 ms
     }
@@ -425,6 +453,11 @@ mod tests {
         assert_eq!(layer_input(&l, 30, 0, 30)[3], "1");
         l.crop = [0.25, 0.0, 0.25, 0.0];
         assert_eq!(layer_input(&l, 30, 0, 30)[3], "0");
+    }
+
+    #[test]
+    fn escapes_paths() {
+        assert_eq!(escape(Path::new(r"C:\a b\l'x, [1].cube")), r"C\\:/a b/l\\\'x\, \[1\].cube");
     }
 
     #[test]
