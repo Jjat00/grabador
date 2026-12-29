@@ -43,6 +43,9 @@ section { border-top: 1px solid var(--line); }
 .screen img:not([src]) { display: none; }
 .screen canvas { filter: none; pointer-events: none; }
 .screen img.pip, .screen canvas.pip { inset: auto 10px 10px auto; width: 30%; height: auto; aspect-ratio: auto; border: 1px solid rgba(255,255,255,.18); z-index: 1; }
+.screen.tall { background: #000; }
+.screen.tall #preview, .screen.tall canvas:not(.pip) { object-fit: contain; }
+.screen.tall-pip img.pip, .screen.tall-pip canvas.pip { width: 15%; }
 .pip { cursor: pointer; }
 .screen .screen-top, .screen .screen-bottom { z-index: 2; pointer-events: none; }
 .screen-top { position: absolute; top: 0; left: 0; right: 0; display: flex; justify-content: space-between; align-items: center; padding: 9px 11px; background: linear-gradient(rgba(10,10,10,.75), transparent); }
@@ -127,6 +130,7 @@ body.max .hero { grid-area: 2 / 1 / -1 / 2; border-left: 0; min-height: 0; displ
 body.max .screen { flex: 1; min-height: 0; aspect-ratio: auto !important; background: #000; }
 body.max .screen img, body.max .screen canvas { object-fit: contain; filter: none; }
 body.max .screen img.pip, body.max .screen canvas.pip { width: 24%; }
+body.max .screen.tall-pip img.pip, body.max .screen.tall-pip canvas.pip { width: 11%; }
 
 /* grabando */
 body.rec .screen { border-color: rgba(229,72,77,.5); }

@@ -11,7 +11,7 @@
 //!
 //! El HTTP solo escucha en 127.0.0.1 y exige una clave aleatoria en la ruta.
 
-use grabador_core::{self as core, PreviewPorts};
+use grabador_core::{self as core, vertical, PreviewPorts};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Write};
@@ -21,6 +21,9 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 const MAX_JPEG: usize = 4 << 20;
+/// Cuadros seguidos con barras para dar la cámara por girada (~1/3 s): si no, un
+/// cuadro oscuro suelto cambiaría la forma de la ventana.
+const TURNED: u32 = 10;
 
 /// Último cuadro de una fuente y su número de orden.
 #[derive(Default)]
@@ -40,7 +43,7 @@ struct Feed {
 pub fn start() -> std::io::Result<String> {
     let screen = Arc::new(Feed::default());
     let camera = Arc::new(Feed::default());
-    let ports = PreviewPorts { screen: receive(screen.clone())?, camera: receive(camera.clone())? };
+    let ports = PreviewPorts { screen: receive(screen.clone(), false)?, camera: receive(camera.clone(), true)? };
     core::set_preview_ports(ports);
 
     let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -63,8 +66,25 @@ pub fn stop() {
     core::set_preview_ports(PreviewPorts::default());
 }
 
+/// Quita las barras negras cuando la cámara está en vertical, igual que se hará con
+/// el archivo ([`vertical`]): así el filtro y las miniaturas solo ven la imagen.
+fn upright(jpeg: Vec<u8>, bars: &mut u32) -> Vec<u8> {
+    match vertical::crop_jpeg(&jpeg) {
+        None => *bars = 0,
+        Some(c) => {
+            if !c.blank {
+                *bars = (*bars + 1).min(TURNED);
+            }
+            if *bars == TURNED {
+                return c.jpeg;
+            }
+        }
+    }
+    jpeg
+}
+
 /// Hilo que recibe los JPEG de una fuente por UDP. Devuelve el puerto.
-fn receive(feed: Arc<Feed>) -> std::io::Result<u16> {
+fn receive(feed: Arc<Feed>, camera: bool) -> std::io::Result<u16> {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     // El búfer por defecto (64 KB) no alcanza para un cuadro grande.
     let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(4 << 20);
@@ -72,6 +92,7 @@ fn receive(feed: Arc<Feed>) -> std::io::Result<u16> {
     thread::spawn(move || {
         let mut buf = vec![0u8; 65536];
         let mut frame: Vec<u8> = vec![];
+        let mut bars = 0;
         loop {
             // En Windows un UDP puede devolver errores sueltos (p. ej. WSAECONNRESET): se sigue.
             let Ok(n) = socket.recv(&mut buf) else { continue };
@@ -87,9 +108,13 @@ fn receive(feed: Arc<Feed>) -> std::io::Result<u16> {
             if !frame.starts_with(&[0xff, 0xd8]) || !frame.ends_with(&[0xff, 0xd9]) {
                 continue;
             }
+            let mut jpeg = std::mem::take(&mut frame);
+            if camera {
+                jpeg = upright(jpeg, &mut bars);
+            }
             let mut latest = feed.latest.lock().unwrap();
             latest.seq += 1;
-            latest.jpeg = Arc::new(std::mem::take(&mut frame));
+            latest.jpeg = Arc::new(jpeg);
             feed.fresh.notify_all();
         }
     });

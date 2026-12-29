@@ -33,13 +33,19 @@ function camera() {
   if (isActive(state.status) && state.camera_mode) return { name: state.camera, best: state.camera_mode };
   return cameras.find((c) => c.name === cfg.camera) ?? cameras[0];
 }
-const camMode = (c) => (c?.best ? `${c.best.width}×${c.best.height}·${Math.round(c.best.fps)}` : "");
+// En vertical se guarda solo la imagen, sin las barras negras (core/src/vertical.rs).
+const isTall = (img) => Boolean(img) && img.naturalHeight > img.naturalWidth;
+function camMode(c, tall = false) {
+  if (!c?.best) return "";
+  const { width, height, fps } = c.best;
+  return `${tall ? Math.round(height * 9 / 256) * 16 : width}×${height}·${Math.round(fps)}`;
+}
 
 // Lo que se graba (o se grabaría) a su resolución nativa.
 function resolution() {
   const m = monitors.find((m) => m.index === state.target);
   const screen = m ? (monitors.length > 1 ? `MONITOR ${m.index + 1} · ` : "") + `${m.width}×${m.height}` : "";
-  const cam = camMode(camera());
+  const cam = camMode(camera(), isTall(cameraView));
   return { pantalla: screen, camara: cam ? `CÁM ${cam}` : "", ambas: [m && `${m.width}×${m.height}`, cam && `CÁM ${cam}`].filter(Boolean).join(" + ") }[source()];
 }
 
@@ -95,7 +101,10 @@ function setStream(img, url) {
 // La ventana toma la proporción de lo que se muestra (pantalla o cámara).
 function fitAspect() {
   const img = $("preview");
-  const ratio = `${img.naturalWidth} / ${img.naturalHeight}`;
+  // Una imagen vertical a todo el ancho no cabría en la pantalla: va en un cuadro casi cuadrado.
+  const ratio = isTall(img) ? "10 / 11" : `${img.naturalWidth} / ${img.naturalHeight}`;
+  $("screen").classList.toggle("tall", isTall(img));
+  $("screen").classList.toggle("tall-pip", isTall($("pip")));
   if (img.naturalWidth && $("screen").style.aspectRatio !== ratio) {
     $("screen").style.aspectRatio = ratio;
     fitWindow();
@@ -136,7 +145,8 @@ function drawLook(now) {
   const view = $("look"), wanted = look(), { naturalWidth: w = 0, naturalHeight: h = 0 } = cameraView ?? {};
   // Solo los píxeles que se ven: al grabar, la GPU es para la grabación. En la
   // miniatura, no menos de la mitad del original, o se vería dentada.
-  const shown = wanted && w ? Math.max(cameraView.clientWidth * devicePixelRatio, cameraView === $("pip") ? w / 2 : 0) : 0;
+  const { clientWidth, clientHeight } = cameraView ?? {};
+  const shown = wanted && w ? Math.max(Math.min(clientWidth, (clientHeight * w) / h) * devicePixelRatio, cameraView === $("pip") ? w / 2 : 0) : 0;
   const k = Math.min(1, shown / (w || 1));
   const filtered = shown && renderer.draw(cameraView, Math.round(w * k), Math.round(h * k), wanted);
   view.classList.toggle("hidden", !filtered);

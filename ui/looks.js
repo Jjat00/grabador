@@ -145,8 +145,9 @@ export class Gallery {
     const width = source?.videoWidth ?? source?.naturalWidth, height = source?.videoHeight ?? source?.naturalHeight;
     if (!width) return;
     // Una sola reducción para todas: después cada filtro cuesta casi nada.
+    // En vertical, la cara suele quedar en el tercio de arriba.
     const { small } = this, k = Math.max(THUMB.width / width, THUMB.height / height);
-    small.getContext("2d").drawImage(source, (THUMB.width - width * k) / 2, (THUMB.height - height * k) / 2, width * k, height * k);
+    small.getContext("2d").drawImage(source, (THUMB.width - width * k) / 2, (THUMB.height - height * k) * (height > width ? 0.3 : 0.5), width * k, height * k);
     for (const { id, ctx } of this.tiles) {
       const picture = id ? this.renderer.draw(small, THUMB.width, THUMB.height, { id, strength: look?.strength ?? 1 }) : small;
       if (picture) ctx.drawImage(picture, 0, 0);
