@@ -194,6 +194,33 @@ export function silences(p, c, peaks, { level, min, margin }) {
   return out.map(([a, b]) => [frame(a), frame(b)]).filter(([a, b]) => b > a);
 }
 
+/** Lo que sobra de los rangos `from` al quitarles los rangos `cut`. */
+function subtract(from, cut) {
+  const out = [];
+  for (let [a, b] of mergeRanges(from)) {
+    for (const [x, y] of mergeRanges(cut)) {
+      if (y <= a || x >= b) continue;
+      if (x > a) out.push([a, x]);
+      a = Math.max(a, y);
+    }
+    if (a < b) out.push([a, b]);
+  }
+  return out;
+}
+
+/** Rangos en que callan todos los clips `voices` a la vez. */
+export function quietRanges(p, voices, peaksOf, options) {
+  const loud = voices.flatMap((c) => subtract([[c.start, end(c)]], silences(p, c, peaksOf(c), options)));
+  return subtract(voices.map((c) => [c.start, end(c)]), loud);
+}
+
+/** Volumen que separa la voz del ruido de fondo de una grabación (0-1). */
+export function autoLevel(peaks) {
+  const sorted = [...peaks].sort((a, b) => a - b);
+  const at = (q) => (sorted[Math.floor(q * (sorted.length - 1))] / 255) ** 2;
+  return sorted.length ? Math.min(0.1, Math.max(0.003, Math.sqrt(at(0.1) * at(0.95)))) : 0.02;
+}
+
 /** Clips contiguos que siguen siendo uno solo (cortes sin quitar nada), unidos. */
 export function joined(p) {
   const same = (a, b) => ["kind", "path", "track", "speed", "volume", "radius", "opacity"].every((k) => a[k] === b[k])
