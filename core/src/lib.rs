@@ -86,9 +86,11 @@ fn preview_file(recording: bool, camera: bool) -> PathBuf {
 // Sin app, se escribe el archivo (lo lee [`live_preview`]).
 const PREVIEW_FPS: u32 = 30;
 const PREVIEW_SCALE: &str = "fps=30,scale=w='min(1280,iw)':h=-2:flags=fast_bilinear,format=yuvj420p";
-/// La de la cámara, sin reducir el color: así las barras de la imagen vertical caen
-/// justo en el borde de un bloque y se quitan sin recodificar (ver [`vertical`]).
-const CAMERA_PREVIEW_SCALE: &str = "fps=30,scale=w='min(1280,iw)':h=-2:flags=fast_bilinear,format=yuvj444p";
+/// La de la cámara pierde además unos píxeles a los lados (8 de 960 en la Osmo): así,
+/// si la imagen es vertical, las barras terminan justo en el borde de un bloque JPEG
+/// de 16 px y se quitan sin recodificar (ver [`vertical`]).
+const CAMERA_PREVIEW_SCALE: &str = "fps=30,scale=w='min(1280,iw)':h=-2:flags=fast_bilinear,format=yuvj420p,\
+    crop=w='iw-4*max(0,trunc(mod((iw-ih*9/16)/2,16)/2+0.5))':h=ih";
 const PREVIEW_CODEC: [&str; 4] = ["-c:v", "mjpeg", "-q:v", "5"];
 
 fn ports_file() -> PathBuf {

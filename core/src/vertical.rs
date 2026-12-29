@@ -449,6 +449,17 @@ mod tests {
     }
 
     #[test]
+    fn preview_frames_line_up_with_the_blocks() {
+        for (size, scale, inner, expected) in [("3840x2160", "scale=960:-2,", "1216x2160:1312", (304, 540)), ("1280x720", "", "405x720:438", (400, 720))] {
+            let (wh, x) = inner.split_once(':').unwrap();
+            let pad = size.replace('x', ":");
+            let filter = format!("testsrc2=s={wh},format=yuvj444p,pad={pad}:{x}:0:black,{scale}{}", crate::CAMERA_PREVIEW_SCALE);
+            let c = crop_jpeg(&jpeg(&filter, "yuvj420p")).expect(size);
+            assert_eq!((c.width, c.height), expected);
+        }
+    }
+
+    #[test]
     fn horizontal_and_dark_frames() {
         assert!(crop_jpeg(&jpeg("testsrc2=s=1920x1080", "yuvj420p")).is_none());
         // Algo en una barra, aunque sea poco: no se recorta.
