@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const BUILT_IN: &str = "cine:";
+/// Grupos incluidos: prefijo del id, nombre y recetas.
+const BUILT_IN: [(&str, &str, &[Grade]); 2] = [("podcast:", "Podcast y tutoriales", &PODCAST), ("cine:", "Cine", &CINE)];
 const SIZE: usize = 33;
 /// Carpetas dentro de `Videos/LUTs` que se recorren.
 const MAX_DEPTH: usize = 4;
@@ -35,7 +36,7 @@ impl Look {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LookInfo {
-    /// `cine:nombre`, o la ruta del `.cube` dentro de la carpeta de LUTs.
+    /// `cine:nombre`, `podcast:nombre`, o la ruta del `.cube` dentro de la carpeta de LUTs.
     pub id: String,
     pub name: String,
     pub group: String,
@@ -55,9 +56,10 @@ pub fn folder() -> PathBuf {
 }
 
 pub fn list() -> Vec<LookInfo> {
-    let mut out: Vec<LookInfo> = GRADES
+    let mut out: Vec<LookInfo> = BUILT_IN
         .iter()
-        .map(|g| LookInfo { id: format!("{BUILT_IN}{}", g.id), name: g.name.into(), group: "Cine".into(), log: false })
+        .flat_map(|(prefix, group, grades)| grades.iter().map(move |g| (prefix, group, g)))
+        .map(|(prefix, group, g)| LookInfo { id: format!("{prefix}{}", g.id), name: g.name.into(), group: group.to_string(), log: false })
         .collect();
     let mut files = vec![];
     collect(&folder(), MAX_DEPTH, &mut files);
@@ -97,8 +99,8 @@ fn describe(relative: &Path) -> Option<LookInfo> {
 }
 
 pub fn load(id: &str) -> Result<Lut> {
-    if let Some(name) = id.strip_prefix(BUILT_IN) {
-        let grade = GRADES.iter().find(|g| g.id == name).ok_or_else(|| format!("No existe el filtro {name}"))?;
+    if let Some((name, grades)) = BUILT_IN.iter().find_map(|(prefix, _, grades)| Some((id.strip_prefix(prefix)?, grades))) {
+        let grade = grades.iter().find(|g| g.id == name).ok_or_else(|| format!("No existe el filtro {name}"))?;
         return Ok(grade.lut());
     }
     // El id puede venir de un proyecto o de un video ajeno: nada fuera de la carpeta.
@@ -169,37 +171,106 @@ struct Grade {
     fade: f32,
     shadows: [f32; 3],
     highlights: [f32; 3],
+    /// Luz de los tonos medios (la cara): 1 no cambia, más aclara.
+    light: f32,
+    /// Suaviza lo más claro: brillos de la piel, ventanas y focos.
+    soft: f32,
+    /// Color de lo muy saturado que no es piel (luces LED): 1 no cambia.
+    led: f32,
+    /// Cuánto se cuida la piel (0-1): casi no recibe el tinte, y si una luz LED
+    /// la puso rosada vuelve hacia su tono.
+    skin: f32,
 }
 
-const GRADES: [Grade; 8] = [
-    Grade { id: "teal-orange", name: "Teal & Orange", contrast: 0.35, saturation: 1.08, fade: 0.0, shadows: [-0.07, 0.02, 0.06], highlights: [0.07, 0.015, -0.07] },
-    Grade { id: "bleach-bypass", name: "Bleach Bypass", contrast: 0.75, saturation: 0.45, fade: 0.0, shadows: [-0.01, 0.0, 0.015], highlights: [0.01, 0.01, 0.0] },
-    Grade { id: "noir", name: "Noir", contrast: 0.6, saturation: 0.0, fade: 0.0, shadows: [0.0; 3], highlights: [0.0; 3] },
-    Grade { id: "dorado", name: "Hora dorada", contrast: 0.2, saturation: 1.1, fade: 0.01, shadows: [0.03, 0.0, -0.03], highlights: [0.09, 0.035, -0.08] },
-    Grade { id: "noche", name: "Noche americana", contrast: 0.3, saturation: 0.65, fade: 0.0, shadows: [-0.06, -0.02, 0.07], highlights: [-0.09, -0.02, 0.05] },
-    Grade { id: "retro", name: "Retro 70", contrast: 0.1, saturation: 0.8, fade: 0.07, shadows: [0.03, 0.005, -0.01], highlights: [0.05, 0.025, -0.07] },
-    Grade { id: "pastel", name: "Pastel", contrast: -0.25, saturation: 0.85, fade: 0.05, shadows: [0.03, 0.01, 0.03], highlights: [0.04, 0.02, 0.0] },
-    Grade { id: "ciencia-ficcion", name: "Verde sci-fi", contrast: 0.45, saturation: 0.7, fade: 0.0, shadows: [-0.05, 0.035, -0.01], highlights: [-0.03, 0.045, -0.03] },
+/// Sin cuidado especial de la piel ni de las luces.
+const PLAIN: Grade = Grade {
+    id: "", name: "", contrast: 0.0, saturation: 1.0, fade: 0.0, shadows: [0.0; 3], highlights: [0.0; 3],
+    light: 1.0, soft: 0.0, led: 1.0, skin: 0.0,
+};
+
+/// Para una persona hablando a cámara en interior, con luz natural o LED.
+const PODCAST: [Grade; 8] = [
+    Grade { id: "piel-natural", name: "Piel natural", contrast: 0.12, light: 1.08, soft: 0.2, led: 0.85, skin: 1.0, highlights: [0.012, 0.004, -0.012], ..PLAIN },
+    Grade { id: "estudio-calido", name: "Estudio cálido", contrast: 0.25, light: 1.05, soft: 0.25, led: 0.8, skin: 0.8, shadows: [0.015, 0.0, -0.015], highlights: [0.05, 0.02, -0.045], ..PLAIN },
+    Grade { id: "estudio-oscuro", name: "Estudio oscuro", contrast: 0.55, saturation: 0.92, light: 0.82, soft: 0.2, led: 0.85, skin: 0.9, shadows: [-0.015, 0.0, 0.02], ..PLAIN },
+    Grade { id: "entrevista", name: "Entrevista de cine", contrast: 0.32, saturation: 0.95, light: 1.02, soft: 0.25, led: 0.8, skin: 1.0, shadows: [-0.045, 0.01, 0.04], highlights: [0.03, 0.01, -0.03], ..PLAIN },
+    Grade { id: "luz-de-ventana", name: "Luz de ventana", contrast: 0.05, saturation: 0.96, light: 1.2, soft: 0.35, led: 0.7, skin: 0.9, fade: 0.015, shadows: [-0.01, 0.0, 0.015], ..PLAIN },
+    Grade { id: "tutorial", name: "Tutorial nítido", contrast: 0.35, saturation: 1.05, light: 1.15, soft: 0.15, led: 0.9, skin: 0.9, ..PLAIN },
+    Grade { id: "led-suave", name: "LED suave", contrast: 0.2, light: 1.05, soft: 0.25, led: 0.25, skin: 1.0, ..PLAIN },
+    Grade { id: "bn-retrato", name: "Blanco y negro retrato", contrast: 0.3, saturation: 0.0, light: 1.1, soft: 0.25, fade: 0.01, ..PLAIN },
 ];
+
+const CINE: [Grade; 8] = [
+    Grade { id: "teal-orange", name: "Teal & Orange", contrast: 0.35, saturation: 1.08, shadows: [-0.07, 0.02, 0.06], highlights: [0.07, 0.015, -0.07], ..PLAIN },
+    Grade { id: "bleach-bypass", name: "Bleach Bypass", contrast: 0.75, saturation: 0.45, shadows: [-0.01, 0.0, 0.015], highlights: [0.01, 0.01, 0.0], ..PLAIN },
+    Grade { id: "noir", name: "Noir", contrast: 0.6, saturation: 0.0, ..PLAIN },
+    Grade { id: "dorado", name: "Hora dorada", contrast: 0.2, saturation: 1.1, fade: 0.01, shadows: [0.03, 0.0, -0.03], highlights: [0.09, 0.035, -0.08], ..PLAIN },
+    Grade { id: "noche", name: "Noche americana", contrast: 0.3, saturation: 0.65, shadows: [-0.06, -0.02, 0.07], highlights: [-0.09, -0.02, 0.05], ..PLAIN },
+    Grade { id: "retro", name: "Retro 70", contrast: 0.1, saturation: 0.8, fade: 0.07, shadows: [0.03, 0.005, -0.01], highlights: [0.05, 0.025, -0.07], ..PLAIN },
+    Grade { id: "pastel", name: "Pastel", contrast: -0.25, saturation: 0.85, fade: 0.05, shadows: [0.03, 0.01, 0.03], highlights: [0.04, 0.02, 0.0], ..PLAIN },
+    Grade { id: "ciencia-ficcion", name: "Verde sci-fi", contrast: 0.45, saturation: 0.7, shadows: [-0.05, 0.035, -0.01], highlights: [-0.03, 0.045, -0.03], ..PLAIN },
+];
+
+/// Tono de la piel, en grados: el mismo en todas las personas; cambian la luz y la saturación.
+const SKIN_HUE: f32 = 20.0;
+
+/// De 0 a 1 entre `a` y `b`, sin esquinas.
+fn ramp(a: f32, b: f32, v: f32) -> f32 {
+    let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Tono respecto al de la piel (-180 a 180 grados) y saturación (0-1).
+fn hue_from_skin([r, g, b]: [f32; 3]) -> (f32, f32) {
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    if d < 1e-6 {
+        return (0.0, 0.0);
+    }
+    let sector = if max == r { (g - b) / d } else if max == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    ((sector * 60.0 - SKIN_HUE + 540.0).rem_euclid(360.0) - 180.0, d / max)
+}
+
+/// Cuánto se parece un color a la piel (0-1).
+fn skin_like(hue: f32, saturation: f32) -> f32 {
+    (1.0 - ramp(18.0, 48.0, hue.abs())) * ramp(0.04, 0.16, saturation) * (1.0 - 0.7 * ramp(0.65, 0.9, saturation))
+}
+
+/// Gira el tono de un color `degrees` grados sin cambiar su gris.
+fn turn(rgb: [f32; 3], degrees: f32) -> [f32; 3] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let mean = (rgb[0] + rgb[1] + rgb[2]) / 3.0;
+    let side = sin / 3f32.sqrt();
+    [0, 1, 2].map(|c| mean + (rgb[c] - mean) * cos + (rgb[(c + 2) % 3] - rgb[(c + 1) % 3]) * side)
+}
 
 impl Grade {
     fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
         let light = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let l = light(rgb);
-        let gray = light(rgb.map(|v| self.curve(v)));
+        let (hue, strong) = hue_from_skin(rgb);
+        let likeness = skin_like(hue, strong);
+        let skin = likeness * self.skin;
+        let led = 1.0 + (self.led - 1.0) * ramp(0.12, 0.45, strong) * (1.0 - likeness);
+        let saturation = self.saturation * led;
+        let rgb = turn(rgb, -hue * 0.4 * skin).map(|v| self.curve(v));
+        let gray = light(rgb);
         let mut out = [0.0; 3];
         for c in 0..3 {
-            let v = gray + (self.curve(rgb[c]) - gray) * self.saturation;
+            let v = gray + (rgb[c] - gray) * saturation;
             // El tinte se apaga en negro y blanco puros: los extremos quedan limpios.
             let tint = self.shadows[c] * (1.0 - l).powi(2) * (l * 6.0).min(1.0) + self.highlights[c] * l * ((1.0 - l) * 4.0).min(1.0);
-            out[c] = (self.fade + (v + tint) * (1.0 - self.fade)).clamp(0.0, 1.0);
+            out[c] = (self.fade + (v + tint * (1.0 - 0.6 * skin)) * (1.0 - self.fade)).clamp(0.0, 1.0);
         }
         out
     }
 
-    /// Curva en S (o su inversa, si `contrast` es negativo).
+    /// Luz de los medios, curva en S (o su inversa, si `contrast` es negativo) y claros suaves.
     fn curve(&self, v: f32) -> f32 {
-        v + (v * v * (3.0 - 2.0 * v) - v) * self.contrast
+        let v = v.clamp(0.0, 1.0).powf(1.0 / self.light);
+        let v = v + (v * v * (3.0 - 2.0 * v) - v) * self.contrast;
+        let over = (v - 0.6).max(0.0);
+        v - self.soft * over * over / 0.8
     }
 
     fn lut(&self) -> Lut {
@@ -241,12 +312,42 @@ mod tests {
 
     #[test]
     fn built_in_looks_keep_order_and_gray() {
-        for g in &GRADES {
+        for g in BUILT_IN.iter().flat_map(|(_, _, grades)| *grades) {
             let grays: Vec<f32> = (0..=20).map(|i| g.apply([i as f32 / 20.0; 3])[1]).collect();
             assert!(grays.windows(2).all(|w| w[1] >= w[0]), "{} invierte tonos: {grays:?}", g.id);
         }
         let noir = load("cine:noir").unwrap();
         assert!(noir.data.iter().all(|c| (c[0] - c[2]).abs() < 1e-5));
+    }
+
+    #[test]
+    fn podcast_looks_care_for_skin_and_tame_leds() {
+        let look = |id: &str| PODCAST.iter().find(|g| g.id == id).unwrap();
+        // Claras y oscuras, y con algo de luz rosada encima: siguen siendo piel.
+        for face in [[0.90, 0.72, 0.62], [0.78, 0.57, 0.46], [0.45, 0.30, 0.22], [0.80, 0.56, 0.56]] {
+            for g in PODCAST.iter().filter(|g| g.saturation > 0.0) {
+                let (hue, _) = hue_from_skin(g.apply(face));
+                assert!(hue.abs() < hue_from_skin(face).0.abs().max(10.0), "{}: {face:?} queda a {hue}°", g.id);
+            }
+        }
+        let purple = [0.55, 0.25, 0.95];
+        assert!(hue_from_skin(look("led-suave").apply(purple)).1 < hue_from_skin(purple).1 * 0.7);
+    }
+
+    /// Un salto entre dos colores vecinos se vería como una mancha en la cara.
+    #[test]
+    fn built_in_looks_have_no_jumps() {
+        for g in BUILT_IN.iter().flat_map(|(_, _, grades)| *grades) {
+            let lut = g.lut();
+            for (i, a) in lut.data.iter().enumerate() {
+                for (step, last) in [(1, i % SIZE), (SIZE, i / SIZE % SIZE), (SIZE * SIZE, i / SIZE / SIZE)] {
+                    if last + 1 < SIZE {
+                        let jump = (0..3).map(|c| (lut.data[i + step][c] - a[c]).abs()).fold(0.0, f32::max);
+                        assert!(jump < 0.13, "{}: salto de {jump} en {i}", g.id);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
