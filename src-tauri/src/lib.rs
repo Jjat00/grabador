@@ -6,6 +6,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
+mod editor;
 mod stream;
 
 type Res<T> = Result<T, String>;
@@ -142,6 +143,8 @@ fn open_folder() -> Res<()> {
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(editor::EditorState::default())
         .setup(|app| {
             let handle = app.handle().clone();
             // Antes de la vista previa: ffmpeg necesita saber a qué puertos mandarla.
@@ -151,7 +154,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             status, get_config, set_config, monitors, devices, cameras, start, stop, screenshot, preview_url, recordings,
-            open_file, reveal, open_folder
+            open_file, reveal, open_folder, editor::open_editor, editor::editor_files, editor::editor_media,
+            editor::list_projects, editor::load_project, editor::save_project, editor::save_asset,
+            editor::export_video, editor::cancel_export, editor::show_exported
         ])
         .build(tauri::generate_context!())
         .expect("error al iniciar Grabador")

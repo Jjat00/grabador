@@ -16,7 +16,8 @@ grabador-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 socket2 = "0.6"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "~2.6"
 
 [features]
 default = ["custom-protocol"]
