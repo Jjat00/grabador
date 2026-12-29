@@ -2,6 +2,7 @@
 //! preparan los archivos, se guardan los proyectos y se exporta.
 
 use crate::{blocking, explorer, Res};
+use grabador_core::looks::{self, LookInfo};
 use grabador_core::{self as core, editor, editor::ExportJob, editor::Media};
 use serde::Serialize;
 use std::fs;
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::ipc::{Channel, InvokeBody, Request};
+use tauri::ipc::{Channel, InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Default)]
@@ -95,6 +96,21 @@ pub async fn editor_media(app: AppHandle, path: String, progress: Channel<f64>) 
         scope.allow_file(file).map_err(|e| e.to_string())?;
     }
     Ok(media)
+}
+
+/// Filtros disponibles: los incluidos y los de `Videos/LUTs`.
+#[tauri::command]
+pub async fn list_looks() -> Res<Vec<LookInfo>> {
+    blocking(|| Ok(looks::list())).await
+}
+
+/// Tabla de un filtro para la GPU: el tamaño y luego los valores, todo en f32.
+#[tauri::command]
+pub async fn look_data(id: String) -> Res<Response> {
+    let lut = blocking(move || looks::load(&id)).await?;
+    let mut bytes = (lut.size as f32).to_le_bytes().to_vec();
+    bytes.extend(lut.data.iter().flatten().flat_map(|v| v.to_le_bytes()));
+    Ok(Response::new(bytes))
 }
 
 // ---------- proyectos ----------

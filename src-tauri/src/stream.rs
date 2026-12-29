@@ -115,7 +115,7 @@ fn serve(mut conn: TcpStream, token: &str, screen: &Feed, camera: &Feed) -> std:
     conn.set_nodelay(true)?;
     conn.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\
-          Cache-Control: no-store\r\nConnection: close\r\n\r\n--frame\r\n",
+          Access-Control-Allow-Origin: http://tauri.localhost\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n--frame\r\n",
     )?;
     let mut sent = 0;
     loop {

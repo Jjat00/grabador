@@ -156,7 +156,7 @@ pub fn run() {
             status, get_config, set_config, monitors, devices, cameras, start, stop, screenshot, preview_url, recordings,
             open_file, reveal, open_folder, editor::open_editor, editor::editor_files, editor::editor_media,
             editor::list_projects, editor::load_project, editor::save_project, editor::save_asset,
-            editor::export_video, editor::cancel_export, editor::show_exported
+            editor::export_video, editor::cancel_export, editor::show_exported, editor::list_looks, editor::look_data
         ])
         .build(tauri::generate_context!())
         .expect("error al iniciar Grabador")
