@@ -39,8 +39,7 @@ pub struct Media {
     pub thumb_step: f64,
     /// Volumen máximo (0-255) de cada 1/50 s.
     pub peaks: Vec<u8>,
-    #[serde(skip)]
-    codec: String,
+    pub codec: String,
     #[serde(skip)]
     pix_fmt: String,
     #[serde(skip)]
