@@ -95,6 +95,7 @@ select option { background: var(--card); }
 .lastfile:disabled { cursor: default; color: var(--dim); }
 .lastfile .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lastfile .size { color: var(--dim); }
+.last .ghost { height: 28px; padding: 0 12px; font-size: 12px; }
 
 /* maximizada: vista previa grande a la izquierda, controles a la derecha */
 body.max #app { height: 100vh; display: grid; grid-template: 40px auto auto auto 1fr / minmax(0, 1fr) 380px; }

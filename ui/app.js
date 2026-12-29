@@ -206,6 +206,9 @@ $("last").oncontextmenu = (e) => {
   if ($("last").dataset.file) invoke("reveal", { path: $("last").dataset.file }).catch(showError);
 };
 
+// El editor se abre con la última grabación, o con el último proyecto si no hay.
+$("edit").onclick = () => invoke("open_editor", { path: $("last").dataset.file || null }).catch(showError);
+
 // ---------- estado ----------
 
 function render() {
@@ -220,6 +223,7 @@ function render() {
   $("recText").textContent = active ? "Detener" : "Grabar";
   $("rec").disabled = busy || s === "starting" || s === "finishing";
   $("shot").disabled = busy;
+  $("edit").disabled = active || busy;
   $("res").textContent = resolution();
   if ($("camCell").classList.contains("hidden") === usesCamera()) {
     $("camCell").classList.toggle("hidden", !usesCamera());
