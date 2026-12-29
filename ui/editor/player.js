@@ -9,8 +9,8 @@ const PRELOAD = 2;
 
 export class Player {
   /** `media(path)` da los datos del archivo; `onFrame(cuadro, reproduciendo)` avisa cada avance. */
-  constructor(canvas, media, onFrame) {
-    Object.assign(this, { canvas, media, onFrame, ctx: canvas.getContext("2d", { alpha: false }) });
+  constructor(canvas, media, looks, onFrame) {
+    Object.assign(this, { canvas, media, looks, onFrame, ctx: canvas.getContext("2d", { alpha: false }) });
     this.project = null;
     this.frame = 0;
     this.playing = false;
@@ -175,8 +175,13 @@ export class Player {
     }
   }
 
+  /** Imagen actual de un clip, o undefined si no está en el cursor. */
+  picture(c) {
+    return c.kind === "image" ? this.#image(c.path) : this.active.get(c.id);
+  }
+
   #drawPicture(c, w, h) {
-    const src = c.kind === "image" ? this.#image(c.path) : this.active.get(c.id);
+    const src = this.picture(c);
     const width = src?.videoWidth ?? src?.naturalWidth;
     if (!width || (c.kind === "video" && src.readyState < 2)) return;
     const height = src.videoHeight ?? src.naturalHeight;
@@ -186,13 +191,15 @@ export class Player {
       this.ctx.clip();
     }
     const [l, t, r, b] = c.crop;
-    this.ctx.drawImage(src, l * width, t * height, (1 - l - r) * width, (1 - t - b) * height, 0, 0, w, h);
+    const picture = (c.look && this.looks.draw(src, width, height, c.look)) || src;
+    this.ctx.drawImage(picture, l * width, t * height, (1 - l - r) * width, (1 - t - b) * height, 0, 0, w, h);
   }
 
   #image(path) {
     let img = this.images.get(path);
     if (!img) {
       img = new Image();
+      img.crossOrigin = "anonymous";
       img.onload = () => (this.dirty = true);
       img.src = convertFileSrc(path);
       this.images.set(path, img);

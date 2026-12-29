@@ -2,6 +2,7 @@
 
 import { fit, resize, setSpeed, withLinks } from "./model.js";
 import { measureText } from "./draw.js";
+import { Gallery } from "../looks.js";
 
 const ASPECTS = { "16:9": [1920, 1080], "9:16": [1080, 1920], "1:1": [1080, 1080], "4:5": [1080, 1350] };
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4, 8];
@@ -41,8 +42,8 @@ export function toCorner(p, c, m, [right, bottom]) {
 
 export class Inspector {
   /** `silence` es el panel de quitar silencios (main.js). */
-  constructor(root, store, silence) {
-    Object.assign(this, { root, store, silence, fields: [] });
+  constructor(root, store, silence, player) {
+    Object.assign(this, { root, store, silence, player, fields: [], looks: [] });
   }
 
   media(c) { return this.store.media.get(c.path); }
@@ -141,7 +142,10 @@ export class Inspector {
       }), "Pantalla y cámara se cortan y mueven juntas; así quedan sueltas");
     }
     if (clips.some((c) => c.kind === "text")) this.#textPanel();
-    if (clips.some((c) => isPicture(c) && this.media(c))) this.#picturePanel();
+    if (clips.some((c) => isPicture(c) && this.media(c))) {
+      this.#picturePanel();
+      this.#lookPanel();
+    }
     if (clips.some((c) => this.media(c)?.hasAudio)) this.#soundPanel();
     if (clips.some((c) => c.kind === "video" || c.kind === "audio")) this.#speedPanel();
     this.#fadePanel();
@@ -195,9 +199,23 @@ export class Inspector {
     if (this.store.selected.length === 1 && twins(this.store.project, first).length) {
       this.#action(this.#section("Los demás cortes"), "Aplicar a toda la pista", () => this.store.edit((p) => {
         const c = p.clips.find((o) => o.id === first.id);
-        for (const o of twins(p, c)) Object.assign(o, structuredClone({ box: c.box, crop: c.crop, radius: c.radius, opacity: c.opacity }));
-      }), "Copia posición, forma y recorte a los demás cortes de este video");
+        for (const o of twins(p, c)) Object.assign(o, structuredClone({ box: c.box, crop: c.crop, radius: c.radius, opacity: c.opacity, look: c.look ?? null }));
+      }), "Copia posición, forma, recorte y filtro a los demás cortes de este video");
     }
+  }
+
+  #lookPanel() {
+    const ready = (c) => isPicture(c) && this.media(c);
+    const el = this.#section("Filtro"), box = document.createElement("div");
+    box.className = "look-box";
+    el.append(box);
+    const gallery = new Gallery(box, this.player.looks, this.looks, {
+      source: () => { const c = this.#first(ready); return c && this.player.picture(c); },
+      current: () => this.#first(ready)?.look ?? null,
+      onPick: (look, live) => this.#change(ready, (c) => (c.look = look && { ...look }), live),
+      onEnd: () => this.store.commit(),
+    });
+    this.fields.push(() => gallery.refresh());
   }
 
   #soundPanel() {

@@ -3,6 +3,7 @@
 import * as m from "./model.js";
 import { measureText, newText } from "./draw.js";
 import { buildJob } from "./export.js";
+import { LookRenderer } from "../looks.js";
 import { Inspector, toCorner } from "./inspector.js";
 import { Player } from "./player.js";
 import { Stage } from "./stage.js";
@@ -27,7 +28,7 @@ const stem = (path) => fileName(path).replace(/\.[^.]+$/, "");
 const folder = (path) => path.slice(0, path.length - fileName(path).length);
 
 const store = new Store();
-const player = new Player($("view"), (path) => store.media.get(path), onFrame);
+const player = new Player($("view"), (path) => store.media.get(path), new LookRenderer(() => player.refresh(), (e) => fail(e)), onFrame);
 const timeline = new Timeline($("timeline"), store, player);
 const stage = new Stage($("stage"), $("view"), store, player);
 
@@ -82,7 +83,7 @@ const silence = {
     refresh();
   },
 };
-const inspector = new Inspector($("inspector"), store, silence);
+const inspector = new Inspector($("inspector"), store, silence, player);
 
 // ---------- refresco ----------
 
@@ -233,7 +234,7 @@ function adopt(p, media) {
 
 function place(p, media, props) {
   const frames = media.kind === "image" ? STILL_SECONDS * p.fps : Math.max(1, Math.floor(media.duration * p.fps));
-  const clip = m.newClip(media.kind, { path: media.path, frames, box: media.kind === "audio" ? null : m.fit(p, media.width, media.height), ...props });
+  const clip = m.newClip(media.kind, { path: media.path, frames, look: media.look ?? null, box: media.kind === "audio" ? null : m.fit(p, media.width, media.height), ...props });
   p.clips.push(clip);
   return clip;
 }
@@ -463,6 +464,7 @@ setTogether(localStorage.getItem("juntas") !== "0");
 
 (async () => {
   await document.fonts.load('700 20px "Inter"');
+  inspector.looks = await invoke("list_looks");
   const files = await invoke("editor_files");
   if (files.length) return openRecording(files);
   const [last] = await invoke("list_projects");

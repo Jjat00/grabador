@@ -25,7 +25,7 @@ export function newProject(name, width = 1920, height = 1080, fps = 30) {
 export function newClip(kind, props) {
   return {
     id: newId(), link: null, kind, path: null, track: 1, start: 0, frames: 1, in: 0, speed: 1,
-    volume: 1, fadeIn: 0, fadeOut: 0, box: null, crop: [0, 0, 0, 0], radius: 0, opacity: 1, ...props,
+    volume: 1, fadeIn: 0, fadeOut: 0, box: null, crop: [0, 0, 0, 0], radius: 0, opacity: 1, look: null, ...props,
   };
 }
 
@@ -250,7 +250,7 @@ export function autoLevel(peaks) {
 /** Clips contiguos que siguen siendo uno solo (cortes sin quitar nada), unidos. */
 export function joined(p) {
   const same = (a, b) => ["kind", "path", "track", "speed", "volume", "radius", "opacity"].every((k) => a[k] === b[k])
-    && JSON.stringify([a.box, a.crop, a.text]) === JSON.stringify([b.box, b.crop, b.text]);
+    && JSON.stringify([a.box, a.crop, a.text, a.look ?? null]) === JSON.stringify([b.box, b.crop, b.text, b.look ?? null]);
   const out = [];
   for (const c of [...p.clips].sort((a, b) => a.track - b.track || a.start - b.start)) {
     const last = out[out.length - 1];
