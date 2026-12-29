@@ -1,4 +1,4 @@
-//! Vista previa en vivo mientras no se graba: un ffmpeg ligero (30 fps, 480 px)
+//! Vista previa en vivo mientras no se graba: un ffmpeg ligero (30 fps, hasta 1280 px)
 //! atado a la app con un Job object, así muere aunque la app se cierre de golpe.
 
 use crate::{camera, ffmpeg, hidden, preview_args, preview_file, screen_source, Result, PREVIEW_FPS, PREVIEW_SCALE};
@@ -44,7 +44,7 @@ impl PreviewStream {
     pub fn start(target: PreviewTarget) -> Result<Self> {
         let mut jobs: Vec<Vec<String>> = vec![];
         if let Some(name) = &target.camera {
-            // Mismo modo que la grabación (cambiar de modo corrompe cuadros), decodificado a 1/4.
+            // Mismo modo que la grabación (cambiar de modo corrompe cuadros), decodificado a menor resolución.
             let mut args = camera::input_args(name, &camera::best_mode(name)?, true);
             args.extend(["-filter_complex".into(), format!("[0:v]{PREVIEW_SCALE}[pc]")]);
             args.extend(preview_args("[pc]", false, true));

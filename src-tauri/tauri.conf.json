@@ -15,7 +15,7 @@
         "width": 400,
         "height": 700,
         "resizable": false,
-        "maximizable": false,
+        "maximizable": true,
         "decorations": false,
         "center": true,
         "visible": false,

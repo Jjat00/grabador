@@ -59,7 +59,11 @@ async function run(fn) {
   finally { busy = false; await poll(); }
 }
 
+// Maximizada, la ventana manda y la vista previa ocupa el espacio (style.css, body.max).
+let maximized = false;
+
 async function fitWindow() {
+  if (maximized) return;
   const height = Math.ceil($("app").getBoundingClientRect().height);
   await win.setSize(new LogicalSize(400, height));
 }
@@ -96,12 +100,17 @@ function fitAspect() {
   }
 }
 
-// Con "ambas", la cámara va en miniatura sobre la pantalla.
+// Con "ambas", la cámara va en miniatura sobre la pantalla; un clic en la
+// miniatura las intercambia (solo en la vista, no en lo que se graba).
+let swapped = false;
+$("pip").onclick = () => { swapped = !swapped; refreshPreview(); };
+
 function refreshPreview() {
   if (!streamBase) return;
   const src = source();
-  setStream($("preview"), `${streamBase}/${src === "camara" ? "camera" : "screen"}`);
-  setStream($("pip"), src === "ambas" ? `${streamBase}/camera` : "");
+  const cameraBig = src === "camara" || (src === "ambas" && swapped);
+  setStream($("preview"), `${streamBase}/${cameraBig ? "camera" : "screen"}`);
+  setStream($("pip"), src === "ambas" ? `${streamBase}/${cameraBig ? "screen" : "camera"}` : "");
   $("pip").classList.toggle("hidden", src !== "ambas");
   fitAspect();
 }
@@ -261,6 +270,22 @@ $("mcp").onclick = async () => {
 
 $("min").onclick = () => win.minimize();
 $("close").onclick = () => win.close();
+
+const toggleMax = () => (maximized ? win.unmaximize() : win.maximize()).catch(showError);
+$("max").onclick = toggleMax;
+$("preview").ondblclick = toggleMax;
+addEventListener("keydown", (e) => { if (e.key === "Escape" && maximized) toggleMax(); });
+// También cambia sin el botón (Win+↑, Win+↓).
+async function syncMax() {
+  const now = await win.isMaximized();
+  if (now === maximized) return;
+  maximized = now;
+  document.body.classList.toggle("max", now);
+  $("max").classList.toggle("on", now);
+  $("max").title = now ? "Restaurar (Esc)" : "Maximizar";
+  fitWindow();
+}
+win.onResized(syncMax);
 let pinned = false;
 $("pin").onclick = async () => {
   pinned = !pinned;

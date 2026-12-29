@@ -73,14 +73,15 @@ fn preview_file(recording: bool, camera: bool) -> PathBuf {
     app_dir().join(name)
 }
 
-// Vista previa: JPEG de 480 px a 30 fps. Barato, y fluido para encuadrarse con la cámara.
+// Vista previa: JPEG de hasta 1280 px a 30 fps (la cámara, 960), para verla bien
+// con la app maximizada.
 // Si la app está abierta (dejó sus puertos en `preview_ports.json`), ffmpeg le manda
-// cada cuadro por UDP local: un datagrama por JPEG, sin archivos. Con un archivo que
+// cada cuadro por UDP local, sin archivos. Con un archivo que
 // ffmpeg reemplazaba y la app leía, Windows hacía fallar el reemplazo mientras la
 // app lo tenía abierto y se perdía la mitad de los cuadros (10-15 fps).
 // Sin app, se escribe el archivo (lo lee [`live_preview`]).
 const PREVIEW_FPS: u32 = 30;
-const PREVIEW_SCALE: &str = "fps=30,scale=480:-2:flags=fast_bilinear,format=yuvj420p";
+const PREVIEW_SCALE: &str = "fps=30,scale=w='min(1280,iw)':h=-2:flags=fast_bilinear,format=yuvj420p";
 const PREVIEW_CODEC: [&str; 4] = ["-c:v", "mjpeg", "-q:v", "5"];
 
 fn ports_file() -> PathBuf {
@@ -439,18 +440,21 @@ fn screen_source(monitor: u32, fps: u32) -> String {
 
 /// Pantalla por GPU de punta a punta para Quick Sync: los cuadros de ddagrab
 /// (texturas D3D11) se mapean a QSV, que convierte a NV12 y codifica sin pasar
-/// por la CPU. La vista previa también se reduce en la GPU y solo se bajan 480 px.
+/// por la CPU. La vista previa también se reduce en la GPU y solo se bajan 1280 px.
 /// Con `hwdownload` + conversión en CPU, en grabaciones largas la pantalla
 /// se iba frenando (de 30 a <1 FPS) y arrastraba al audio.
 fn screen_graph_qsv(monitor: u32, fps: u32, clock: &Clock) -> String {
-    let h = monitors()
+    let (w, h) = monitors()
         .into_iter()
         .find(|m| m.index == monitor)
-        .map(|m| ((480.0 * m.height as f64 / m.width.max(1) as f64 / 2.0).round() as u32 * 2).max(2))
-        .unwrap_or(270);
+        .map(|m| {
+            let w = m.width.clamp(2, 1280) / 2 * 2;
+            (w, ((w as f64 * m.height as f64 / m.width.max(1) as f64 / 2.0).round() as u32 * 2).max(2))
+        })
+        .unwrap_or((1280, 720));
     format!(
         "{},{},hwmap=derive_device=qsv,format=qsv,split=2[gs][qs];[gs]scale_qsv=format=nv12[vs];\
-         [qs]scale_qsv=w=480:h={h}:format=nv12,hwdownload,format=nv12,fps={PREVIEW_FPS},format=yuvj420p[ps]",
+         [qs]scale_qsv=w={w}:h={h}:format=nv12,hwdownload,format=nv12,fps={PREVIEW_FPS},format=yuvj420p[ps]",
         ddagrab(monitor, fps),
         clock.screen_setpts(fps)
     )
@@ -484,21 +488,34 @@ impl Clock {
     fn now() -> Self {
         Self { dshow: unsafe { windows::Win32::Media::timeGetTime() } as f64 / 1000.0, epoch: now() }
     }
-    /// Va antes de cada `-i` de DirectShow.
-    fn input_offset(&self) -> [String; 2] {
-        ["-itsoffset".into(), format!("-{:.3}", self.dshow)]
+    /// Va antes del `-i` de cada dispositivo de audio.
+    fn input_offset(&self, device: &str) -> [String; 2] {
+        ["-itsoffset".into(), format!("-{:.3}", self.dshow + latency(device, true))]
     }
     /// Va antes del `-i` de la cámara: marca cada cuadro con la hora en que llega.
     /// Las marcas propias no sirven: la DJI Osmo manda ~29,97 fps marcados como
     /// 30 exactos y no refleja los cuadros perdidos, y la imagen se iba corriendo
     /// respecto a la voz (0,8 s en 8 minutos). El micrófono sí marca bien.
-    fn arrival_offset(&self) -> [String; 4] {
-        ["-use_wallclock_as_timestamps", "1", "-itsoffset", &format!("-{:.3}", self.epoch)].map(String::from)
+    fn arrival_offset(&self, device: &str) -> [String; 4] {
+        ["-use_wallclock_as_timestamps", "1", "-itsoffset", &format!("-{:.3}", self.epoch + latency(device, false))].map(String::from)
     }
     /// ddagrab cuenta desde su primer cuadro: se le suma la hora de ese cuadro.
     /// `fps` va después: al correr el inicio, el redondeo se comía cuadros sueltos.
     fn screen_setpts(&self, fps: u32) -> String {
         format!("setpts='PTS+(if(eq(N,0),st(0,RTCTIME/1000000-{:.3}),0)*0+ld(0))/TB',fps={fps}", self.epoch)
+    }
+}
+
+/// Lo que tarda un dispositivo en entregar lo que capta (s): se resta para que la
+/// pantalla, la imagen y la voz coincidan. Medido en la DJI Osmo Pocket por USB:
+/// la imagen, con destellos en la pantalla; la voz sale 0,23 s después que la
+/// imagen (labios contra voz en dos grabaciones largas; en los videos grabados en
+/// la propia cámara el mismo método da ~0). Los demás dispositivos no se conocen.
+fn latency(device: &str, audio: bool) -> f64 {
+    match (device.to_lowercase().contains("osmo"), audio) {
+        (true, false) => 0.13,
+        (true, true) => 0.13 + 0.23,
+        _ => 0.0,
     }
 }
 
@@ -531,7 +548,7 @@ fn preview_args(label: &str, recording: bool, camera: bool) -> Vec<String> {
     a.extend(PREVIEW_CODEC.map(String::from));
     a.extend(["-fps_mode", "passthrough"].map(String::from));
     match preview_port(camera) {
-        // flush_packets: cada JPEG sale entero en un datagrama. Si nadie escucha,
+        // flush_packets: cada JPEG sale completo en cuanto está (en varios datagramas si pasa de 64 KB). Si nadie escucha,
         // los datagramas se pierden sin error y la grabación sigue igual.
         Some(port) => {
             a.extend(["-f", "mjpeg", "-flush_packets", "1"].map(String::from));
@@ -593,8 +610,8 @@ fn build_args(job: &Job, part: Part, output: &Path, gpu: bool, clock: &Clock) ->
         Part::Camera => {
             let Some((name, mode)) = &job.camera else { return a };
             let copy = job.camera_copy();
-            // Si se copia, solo se decodifica para la vista previa: a 1/4 de resolución.
-            a.extend(clock.arrival_offset());
+            // Si se copia, solo se decodifica para la vista previa, a menor resolución.
+            a.extend(clock.arrival_offset(name));
             a.extend(camera::input_args(name, mode, copy));
             if copy {
                 a.extend(["-filter_complex".into(), format!("[0:v]{PREVIEW_SCALE}[pc]")]);
@@ -616,7 +633,7 @@ fn build_args(job: &Job, part: Part, output: &Path, gpu: bool, clock: &Clock) ->
         Part::Audio => {
             for dev in &job.audio {
                 // Sin -rtbufsize, dshow usa ~3 MB y bota audio en cuanto ffmpeg se demora un poco.
-                a.extend(clock.input_offset());
+                a.extend(clock.input_offset(dev));
                 a.extend(["-f", "dshow", "-rtbufsize", "64M", "-thread_queue_size", "4096", "-audio_buffer_size", "50", "-i"].map(String::from));
                 a.push(format!("audio={dev}"));
             }
@@ -1032,7 +1049,10 @@ fn worker(job: &Job) -> Result<()> {
             let _ = fs::remove_file(stop_flag());
             state.status = "finishing".into();
             write_json(&state_file(), &state);
-            videos.iter_mut().chain(audio.as_mut()).for_each(Recorder::quit);
+            videos.iter_mut().for_each(Recorder::quit);
+            // La voz llega más tarde que la imagen ([`latency`]): que no se corte el final.
+            sleep(Duration::from_millis(400));
+            audio.iter_mut().for_each(Recorder::quit);
             stop_sent = Some(Instant::now());
         }
         if stop_sent.is_some_and(|t| t.elapsed() > Duration::from_secs(15)) {
@@ -1196,6 +1216,14 @@ fn remux(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osmo_voice_is_compensated() {
+        let c = Clock { dshow: 10.0, epoch: 100.0 };
+        assert_eq!(c.input_offset("Capture Input terminal (OsmoPocket4)")[1], "-10.360");
+        assert_eq!(c.input_offset("Micrófono (CS202)")[1], "-10.000");
+        assert_eq!(c.arrival_offset("OsmoPocket4")[3], "-100.130");
+    }
 
     #[test]
     fn parses_first_pts() {

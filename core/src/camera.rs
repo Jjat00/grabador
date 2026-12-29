@@ -138,7 +138,8 @@ pub(crate) fn input_args(name: &str, mode: &CameraMode, preview: bool) -> Vec<St
     if preview && mode.compressed() {
         // Un solo hilo: repartir cuadros entre hilos agrega un cuadro de retraso
         // por hilo, y uno solo a 1/4 de resolución da ~57 fps, de sobra para 30.
-        a.extend(["-lowres".into(), "2".into(), "-threads".into(), "1".into()]);
+        let lowres = if mode.width >= 2560 { "2" } else if mode.width >= 1920 { "1" } else { "0" };
+        a.extend(["-lowres", lowres, "-threads", "1"].map(String::from));
     }
     a.extend(["-i".into(), format!("video={name}")]);
     a

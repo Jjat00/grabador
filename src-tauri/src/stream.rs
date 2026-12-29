@@ -20,6 +20,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+const MAX_JPEG: usize = 4 << 20;
+
 /// Último cuadro de una fuente y su número de orden.
 #[derive(Default)]
 struct Latest {
@@ -64,20 +66,30 @@ pub fn stop() {
 /// Hilo que recibe los JPEG de una fuente por UDP. Devuelve el puerto.
 fn receive(feed: Arc<Feed>) -> std::io::Result<u16> {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
+    // El búfer por defecto (64 KB) no alcanza para un cuadro grande.
+    let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(4 << 20);
     let port = socket.local_addr()?.port();
     thread::spawn(move || {
         let mut buf = vec![0u8; 65536];
+        let mut frame: Vec<u8> = vec![];
         loop {
             // En Windows un UDP puede devolver errores sueltos (p. ej. WSAECONNRESET): se sigue.
             let Ok(n) = socket.recv(&mut buf) else { continue };
-            let jpeg = &buf[..n];
-            // Solo JPEG enteros (empiezan en FFD8 y terminan en FFD9).
-            if n < 4 || jpeg[..2] != [0xff, 0xd8] || jpeg[n - 2..] != [0xff, 0xd9] {
+            // Un JPEG de más de 64 KB llega en varios datagramas: empieza en FFD8 y
+            // termina en FFD9 (dentro de los datos, un FF siempre va seguido de 00).
+            if buf[..n].starts_with(&[0xff, 0xd8]) {
+                frame.clear();
+            }
+            frame.extend_from_slice(&buf[..n]);
+            if frame.len() > MAX_JPEG {
+                frame.clear();
+            }
+            if !frame.starts_with(&[0xff, 0xd8]) || !frame.ends_with(&[0xff, 0xd9]) {
                 continue;
             }
             let mut latest = feed.latest.lock().unwrap();
             latest.seq += 1;
-            latest.jpeg = Arc::new(jpeg.to_vec());
+            latest.jpeg = Arc::new(std::mem::take(&mut frame));
             feed.fresh.notify_all();
         }
     });

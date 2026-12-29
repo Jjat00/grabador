@@ -14,6 +14,8 @@ Grabador de pantalla y cámara para Windows en alta resolución: app de escritor
 - **Cámaras** (webcam, USB como la DJI Osmo, virtuales): graba solo la cámara o **pantalla + cámara** a la vez, en dos archivos sincronizados con el mismo audio. La cámara se graba en su modo de máxima resolución y, a igual resolución, el de más FPS.
   - Si la cámara entrega MJPEG (la Osmo: 3840×2160 a 30 fps) se guarda **tal cual, sin recodificar**, en `.mov`, con los cuadros alineados a 30 fps según la hora a la que llegan, no según las marcas de la cámara (la Osmo manda ~29,97 fps marcados como 30 y la imagen se iba corriendo respecto a la voz) y el color marcado (BT.709): calidad original y casi sin costo, así la pantalla sigue a 60 fps aunque se graben las dos. Pesa ~650 MB/min en 4K.
   - Solo cámara con calidad «Ligera» la recodifica a H.264 (`.mp4`).
+  - Con la DJI Osmo se compensa lo que tarda en mandar la imagen (0,13 s) y la voz (0,36 s) por USB.
+- Botón de maximizar (o doble clic en la vista previa; Esc para volver): vista previa grande. Con «Ambas», un clic en la miniatura intercambia pantalla y cámara en la vista.
 - Audio del sistema y micrófono, mezclados.
 - App, CLI y MCP comparten estado: lo que inicia uno lo puede detener otro.
 
