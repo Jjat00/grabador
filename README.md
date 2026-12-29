@@ -17,17 +17,31 @@ Grabador de pantalla y cámara para Windows en alta resolución: app de escritor
   - Con la DJI Osmo se compensa lo que tarda en mandar la imagen (0,13 s) y la voz (0,36 s) por USB.
 - Botón de maximizar (o doble clic en la vista previa; Esc para volver): vista previa grande. Con «Ambas», un clic en la miniatura intercambia pantalla y cámara en la vista.
 - Audio del sistema y micrófono, mezclados.
+- **Editor de video** incluido: botón «Editar» junto a la última grabación.
 - App, CLI y MCP comparten estado: lo que inicia uno lo puede detener otro.
 
 Requiere [ffmpeg](https://ffmpeg.org) en el `PATH` (`winget install ffmpeg`).
+
+## Editor
+
+Abre la grabación ya montada: la pantalla abajo y la cámara encima, vinculadas (lo que cortas en una se corta en la otra). Los proyectos se guardan solos y los originales nunca se tocan.
+
+- **Cortar** (S), quitar lo de antes o después del cursor (Q / W), borrar cerrando el hueco (Supr), recortar arrastrando los bordes, mover entre pistas, velocidad de 0,25× a 8×, deshacer.
+- **Quitar silencios**: busca las pausas sin voz, las muestra en rojo y las quita todas de una vez.
+- **Cámara encima**: arrástrala o cámbiale el tamaño en la vista previa; esquinas, mitad y mitad, círculo, bordes redondeados, recorte y opacidad. «Aplicar a toda la pista» copia el diseño a los demás cortes.
+- **Agregar** (o arrastrar) videos, música, voces e imágenes; volumen y fundidos por clip. **Textos** con fondo, color y tamaño.
+- Formatos 16:9, 9:16, 1:1 y 4:5. Exporta de 720p a 4K con la GPU, siempre desde los originales, y puede nivelar el volumen a −14 LUFS.
+
+Para que la vista previa vaya fluida, los videos que Windows no reproduce bien (como el 4K MJPEG de la Osmo) usan una copia ligera que se borra sola a los 30 días sin uso.
 
 ## Estructura
 
 | Carpeta | Qué es |
 |---|---|
-| `core/` | Motor de grabación (ffmpeg + `ddagrab`), estado compartido y recuadro de grabación |
+| `core/` | Motor de grabación (ffmpeg + `ddagrab`), estado compartido, recuadro de grabación y, en `editor/`, copias ligeras y exportación |
 | `cli/` | Binario `grabador`: CLI con salida JSON y servidor MCP por stdio |
-| `src-tauri/` + `ui/` | App de escritorio (Tauri 2, HTML/CSS/JS sin bundler) |
+| `src-tauri/` + `ui/` | App de escritorio (Tauri 2, HTML/CSS/JS sin bundler); el editor está en `ui/editor/` |
+| `ui-tests/` | Pruebas de la edición: `node --test "ui-tests/*.mjs"` |
 
 ## Instalar
 
@@ -61,4 +75,4 @@ claude mcp add grabador -s user -- grabador mcp
 
 Herramientas: `start_recording`, `stop_recording`, `record_clip`, `recording_status`, `take_screenshot`, `list_recordings`, `list_audio_devices`, `list_monitors`, `list_cameras`. `start_recording` y `record_clip` aceptan `source` y `camera`.
 
-Las grabaciones se guardan en `~/Videos/Grabador`; el estado y la configuración, en `%LOCALAPPDATA%\tech.jaimeaza.grabador`.
+Las grabaciones se guardan en `~/Videos/Grabador`; el estado, la configuración y los proyectos del editor, en `%LOCALAPPDATA%\tech.jaimeaza.grabador`.
