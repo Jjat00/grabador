@@ -39,6 +39,7 @@ Para que la vista previa vaya fluida, los videos que Windows no reproduce bien (
 
 Con la cámara activa, el botón «Filtros» sobre la vista previa abre una galería con miniaturas en vivo e intensidad:
 
+- **Podcast y tutoriales**: ocho filtros para una persona hablando a cámara en interior (Piel natural, Estudio cálido, Entrevista de cine, LED suave…). Mantienen la piel en su tono, aunque una luz LED la ponga rosada, suavizan los brillos y controlan el color de las luces del fondo.
 - **Cine**: ocho filtros incluidos (Teal & Orange, Bleach Bypass, Noir…).
 - **Tus LUTs**: los `.cube` 3D que estén en `~/Videos/LUTs`; cada subcarpeta es un grupo. Los de D-Log van aparte: sobre video normal queman la imagen.
 
