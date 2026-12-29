@@ -1,3 +1,5 @@
+import { Gallery, LookRenderer, lookName } from "./looks.js";
+
 const { invoke } = window.__TAURI__.core;
 const { getCurrentWindow, LogicalSize } = window.__TAURI__.window;
 const win = getCurrentWindow();
@@ -112,8 +114,55 @@ function refreshPreview() {
   setStream($("preview"), `${streamBase}/${cameraBig ? "camera" : "screen"}`);
   setStream($("pip"), src === "ambas" ? `${streamBase}/${cameraBig ? "screen" : "camera"}` : "");
   $("pip").classList.toggle("hidden", src !== "ambas");
+  cameraView = usesCamera() ? $(cameraBig ? "preview" : "pip") : null;
   fitAspect();
 }
+
+// ---------- filtros ----------
+
+// El filtro se ve en vivo, pero no se quema: el video se guarda original, con el
+// elegido anotado, y el editor lo aplica (core/src/looks.rs).
+const renderer = new LookRenderer();
+let cameraView = null; // la <img> donde está la cámara
+let looks = [];
+let gallery;
+let drawnAt = 0;
+
+const look = () => (cfg.look ? { id: cfg.look, strength: cfg.look_strength } : null);
+
+function drawLook(now) {
+  const view = $("look");
+  const wanted = cameraView && look();
+  if (now - drawnAt > 30) {
+    drawnAt = now;
+    const filtered = wanted && cameraView.naturalWidth && renderer.draw(cameraView, cameraView.naturalWidth, cameraView.naturalHeight, wanted);
+    view.classList.toggle("hidden", !filtered);
+    view.classList.toggle("pip", cameraView === $("pip"));
+    if (filtered) {
+      if (view.width !== filtered.width || view.height !== filtered.height) Object.assign(view, { width: filtered.width, height: filtered.height });
+      view.getContext("2d").drawImage(filtered, 0, 0);
+    }
+  }
+}
+
+async function toggleLooks(open = $("looks").classList.contains("hidden")) {
+  if (open) {
+    looks = await invoke("list_looks");
+    // Mismo alto que los ajustes: la ventana no cambia de tamaño.
+    $("looks").style.height = `${$("settings").offsetHeight}px`;
+    gallery = new Gallery($("looks"), renderer, looks, {
+      source: () => cameraView,
+      current: look,
+      onPick: (picked) => saveConfig(picked ? { look: picked.id, look_strength: picked.strength } : { look: "" }),
+    });
+  } else gallery = null;
+  $("looks").classList.toggle("hidden", !open);
+  $("settings").classList.toggle("hidden", open);
+  $("lookOpen").setAttribute("aria-expanded", open);
+  document.body.classList.toggle("choosing", open);
+}
+$("lookOpen").onclick = () => toggleLooks().catch(showError);
+setInterval(() => gallery?.refresh(), 700);
 
 // ---------- ajustes ----------
 
@@ -224,6 +273,10 @@ function render() {
   $("rec").disabled = busy || s === "starting" || s === "finishing";
   $("shot").disabled = busy;
   $("edit").disabled = active || busy;
+  $("lookOpen").classList.toggle("hidden", !usesCamera());
+  $("lookOpen").textContent = gallery ? "Listo" : cfg.look ? lookName(looks, cfg.look) : "Filtros";
+  $("lookOpen").classList.toggle("on", Boolean(cfg.look));
+  if (gallery && (active || !usesCamera())) toggleLooks(false);
   $("res").textContent = resolution();
   if ($("camCell").classList.contains("hidden") === usesCamera()) {
     $("camCell").classList.toggle("hidden", !usesCamera());
@@ -245,7 +298,8 @@ function render() {
   if (!active) $("timer").textContent = clock(0);
 }
 
-function tick() {
+function tick(now = 0) {
+  drawLook(now);
   if (state.status === "recording" && state.started_at) {
     $("timer").textContent = clock(Math.max(0, Date.now() / 1000 - state.started_at));
   }
@@ -300,7 +354,9 @@ $("pin").onclick = async () => {
 // ---------- inicio ----------
 
 (async () => {
+  ["preview", "pip"].forEach((id) => ($(id).crossOrigin = "anonymous")); // para leerla desde la GPU
   cfg = await invoke("get_config");
+  looks = await invoke("list_looks").catch(() => []);
   paintSegments();
   await Promise.all([loadAudio(), loadMonitors(), loadCameras(), poll()]);
   streamBase = await invoke("preview_url").catch(() => undefined);

@@ -36,12 +36,14 @@
       <div id="screen" class="screen">
         <img id="preview" alt="">
         <img id="pip" class="pip hidden" alt="">
+        <canvas id="look" class="hidden"></canvas>
         <div class="screen-top">
           <span id="chip" class="chip"><i></i><b>Listo</b></span>
           <span id="res" class="tag"></span>
         </div>
         <div class="screen-bottom">
           <div id="timer" class="timer">00:00:00</div>
+          <button id="lookOpen" class="look-open hidden" title="Filtros de color para la cámara" aria-expanded="false"></button>
         </div>
       </div>
       <div id="meta" class="meta">—</div>
@@ -107,6 +109,8 @@
       </div>
     </section>
 
+    <section id="looks" class="looks hidden"></section>
+
     <section class="last">
       <span class="label">Última</span>
       <button id="last" class="lastfile" title="Clic: reproducir · Clic derecho: mostrar en carpeta" disabled>
@@ -115,6 +119,6 @@
       <button id="edit" class="ghost" title="Editar la última grabación">Editar</button>
     </section>
   </main>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
