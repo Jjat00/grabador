@@ -931,19 +931,40 @@ impl Drop for Recorder {
 /// La cámara solo la puede abrir un proceso: si la vista previa de la app aún
 /// la tiene, ffmpeg falla al instante. Y si venía de otro modo, algunas cámaras
 /// mandan cuadros corruptos al principio. En ambos casos se vuelve a abrir.
+/// También puede abrir bien y no mandar nada (la Osmo, si se traba su USB): mejor
+/// avisar que «grabar» una toma vacía.
 fn open_camera(ff: &Path, job: &Job, output: &Path, clock: &Clock) -> Result<Recorder> {
     let mut log = String::new();
+    let mut silent = 0;
     for _ in 0..8 {
         let mut cam = Recorder::spawn(ff, job, Part::Camera, output, false, clock)?;
         sleep(Duration::from_millis(1200));
         log = cam.log();
         if cam.running() && !log.contains("No JPEG data") {
-            return Ok(cam);
+            // Recodificando, el archivo puede tardar en crecer aunque lleguen cuadros.
+            if !job.camera_copy() || wait_for_data(output, Duration::from_secs(4)) {
+                return Ok(cam);
+            }
+            silent += 1;
+            if silent == 2 {
+                return Err("La cámara está conectada pero no manda imagen. Desconéctala, vuelve a conectarla y graba de nuevo".into());
+            }
         }
         drop(cam);
         sleep(Duration::from_millis(500));
     }
     Err(format!("No se pudo abrir la cámara: {}", log.trim()))
+}
+
+fn wait_for_data(file: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while !fs::metadata(file).is_ok_and(|m| m.len() > 0) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        sleep(Duration::from_millis(100));
+    }
+    true
 }
 
 /// Pantalla por GPU con Quick Sync; si ffmpeg no logra armarla (driver, monitor
