@@ -22,12 +22,16 @@ pub struct EditorState {
     exported: Mutex<Option<String>>,
 }
 
-/// Una grabación completa: la pantalla y, si la hay, su cámara.
+/// Una grabación completa: la pantalla y, si la hay, su cámara. Un video ya
+/// exportado (`_editado`) lleva a la grabación de la que salió, si sigue ahí.
 fn recording_files(path: &str) -> Vec<String> {
     let p = Path::new(path);
     let stem = p.file_stem().unwrap_or_default().to_string_lossy();
-    let base = stem.strip_suffix("_camara").unwrap_or(&stem);
     let find = |name: String| ["mp4", "mov", "mkv"].iter().map(|e| p.with_file_name(format!("{name}.{e}"))).find(|f| f.is_file());
+    let base = match stem.strip_suffix("_editado") {
+        Some(original) if find(original.into()).is_some() => original,
+        _ => stem.strip_suffix("_camara").unwrap_or(&stem),
+    };
     let files: Vec<String> = [find(base.to_string()), find(format!("{base}_camara"))]
         .into_iter()
         .flatten()
@@ -202,6 +206,24 @@ pub fn show_exported(state: State<EditorState>, play: bool) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_whole_recording() {
+        let dir = std::env::temp_dir().join("grabador-prueba-archivos");
+        fs::create_dir_all(&dir).unwrap();
+        for f in ["a.mp4", "a_camara.mov", "a_editado.mp4", "b_editado.mp4"] {
+            fs::write(dir.join(f), "").unwrap();
+        }
+        let names = |f: &str| {
+            let files = recording_files(&dir.join(f).to_string_lossy());
+            files.iter().map(|f| Path::new(f).file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        for f in ["a.mp4", "a_camara.mov", "a_editado.mp4"] {
+            assert_eq!(names(f), ["a.mp4", "a_camara.mov"], "{f}");
+        }
+        assert_eq!(names("b_editado.mp4"), ["b_editado.mp4"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn project_names_stay_in_their_folder() {
