@@ -19,7 +19,7 @@ const sourceTime = (p, c, frames) => (frames / p.fps) * c.speed;
 const isStill = (c) => c.kind === "image" || c.kind === "text";
 
 export function newProject(name, width = 1920, height = 1080, fps = 30) {
-  return { version: 1, name, width, height, fps, clips: [] };
+  return { version: 2, name, width, height, fps, clips: [] };
 }
 
 export function newClip(kind, props) {
@@ -261,19 +261,39 @@ export function fit(p, width, height, cover = false) {
   return { x: Math.round((p.width - w) / 2), y: Math.round((p.height - h) / 2), w, h };
 }
 
-/** Cambia el tamaño del proyecto manteniendo cada capa en su lugar relativo. */
+/** Caja de una capa al pasar del cuadro `from` al cuadro `to`. */
+function adapt({ x, y, w, h }, from, to) {
+  const near = (a, b) => Math.abs(a - b) <= 2;
+  const centered = near(x * 2 + w, from.width) && near(y * 2 + h, from.height);
+  const wide = w >= from.width - 2, tall = h >= from.height - 2;
+  if (centered && (wide || tall)) {
+    // La capa de fondo: entera si estaba entera, cubriendo si cubría.
+    const covers = wide && tall && !(near(w, from.width) && near(h, from.height));
+    return fit(to, w, h, covers);
+  }
+  // Lo que va encima conserva su tamaño (según el lado corto) y su lugar.
+  const short = Math.min(to.width, to.height) / Math.min(from.width, from.height);
+  const k = Math.min(short, Math.max(to.width / from.width, (to.width * 0.94) / w), Math.max(to.height / from.height, (to.height * 0.94) / h));
+  const place = (pos, size, a, b) => Math.round(Math.abs(a - size) < 1 ? (b - size * k) / 2 : (pos / (a - size)) * (b - size * k));
+  return { x: place(x, w, from.width, to.width), y: place(y, h, from.height, to.height), w: Math.round(w * k), h: Math.round(h * k) };
+}
+
+/**
+ * Cambia el formato del proyecto. Cada capa guarda en `home` cómo la dejó el
+ * usuario y siempre se parte de ahí: cambiar de formato mil veces no la degrada.
+ */
 export function resize(p, width, height) {
-  const k = Math.min(width / p.width, height / p.height);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   for (const c of p.clips) {
     if (!c.box) continue;
-    const { x, y, w, h } = c.box;
-    const place = (pos, size, from, to) => {
-      const free = from - size;
-      // Conserva la proporción de espacio a cada lado; lo que llena el cuadro queda centrado.
-      return Math.round(Math.abs(free) < 1 ? (to - size * k) / 2 : (pos / free) * (to - size * k));
-    };
-    c.box = { x: place(x, w, p.width, width), y: place(y, h, p.height, height), w: Math.round(w * k), h: Math.round(h * k) };
-    if (c.text) c.text.size = Math.round(c.text.size * k);
+    if (!c.home || !same(c.home.result, c.box) || (c.text && c.home.resultSize !== c.text.size)) {
+      c.home = { width: p.width, height: p.height, box: c.box, size: c.text?.size };
+    }
+    const { home } = c;
+    c.box = home.width === width && home.height === height ? { ...home.box } : adapt(home.box, home, { width, height });
+    if (c.text) c.text.size = Math.round((home.size * c.box.w) / home.box.w);
+    home.result = { ...c.box };
+    home.resultSize = c.text?.size;
   }
   Object.assign(p, { width, height });
 }

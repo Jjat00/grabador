@@ -102,7 +102,7 @@ test("pasar a vertical mantiene la cámara en su esquina", () => {
   m.resize(p, 1080, 1920);
   assert.deepEqual(m.find(p, "s").box, { x: 0, y: 656, w: 1080, h: 608 });
   const c = m.find(p, "c").box;
-  assert.ok(c.x > 700 && c.y > 1600 && c.x + c.w <= 1080 && c.y + c.h <= 1920, JSON.stringify(c));
+  assert.ok(c.x + c.w > 1040 && c.y + c.h > 1800 && c.x + c.w <= 1080 && c.y + c.h <= 1920, JSON.stringify(c));
 });
 
 test("solo es silencio si callan todas las voces", () => {
@@ -130,4 +130,36 @@ test("un clic suelto no parte un silencio, una palabra corta sí", () => {
   assert.equal(quiet(), 1);
   peaks.fill(200, 70, 80); // 0,2 s
   assert.equal(quiet(), 2);
+});
+
+test("cambiar de formato muchas veces no encoge nada", () => {
+  const p = sample();
+  const screen = m.find(p, "s"), camera = m.find(p, "c");
+  screen.box = { x: 0, y: 0, w: 1920, h: 1080 };
+  camera.box = { x: 1408, y: 778, w: 480, h: 270 };
+  const text = m.newClip("text", { id: "t", track: 3, frames: 9, text: { size: 76 }, box: { x: 300, y: 800, w: 1300, h: 200 } });
+  p.clips.push(text);
+  const before = structuredClone([screen.box, camera.box, text.box, text.text.size]);
+  for (let i = 0; i < 20; i++) {
+    for (const [w, h] of [[1080, 1920], [1080, 1080], [1080, 1350]]) {
+      m.resize(p, w, h);
+      assert.equal(screen.box.w, w); // llena el ancho
+      assert.equal(camera.box.w, 480);
+      for (const { box } of p.clips.filter((c) => c.box)) {
+        assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.w <= w && box.y + box.h <= h, JSON.stringify(box));
+      }
+    }
+  }
+  m.resize(p, 1920, 1080);
+  assert.deepEqual([screen.box, camera.box, text.box, text.text.size], before);
+});
+
+test("lo que se mueve en un formato manda en los siguientes", () => {
+  const p = sample();
+  const camera = m.find(p, "c");
+  camera.box = { x: 1408, y: 778, w: 480, h: 270 };
+  m.resize(p, 1080, 1920);
+  camera.box = { x: 0, y: 0, w: 600, h: 338 };
+  m.resize(p, 1920, 1080);
+  assert.deepEqual(camera.box, { x: 0, y: 0, w: 600, h: 338 });
 });

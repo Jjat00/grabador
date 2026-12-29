@@ -153,8 +153,22 @@ async function show(project) {
   player.seek(0);
   await listProjects();
   await Promise.all([...new Set(project.clips.map((c) => c.path).filter(Boolean))].map(loadMedia));
-  refresh();
+  refresh(repair(store.project));
   timeline.fit();
+}
+
+/** En los proyectos de la versión 1, cambiar de formato encogía las capas cada vez. */
+function repair(p) {
+  if (p.version !== 1) return false;
+  p.version = 2;
+  for (const c of p.clips) {
+    const media = store.media.get(c.path);
+    if (!c.box || !media || c.box.w >= p.width * 0.15) continue;
+    const [l, t, r, b] = c.crop;
+    if (c.track === 1) c.box = m.fit(p, media.width * (1 - l - r), media.height * (1 - t - b));
+    else toCorner(p, c, media, [1, 1]);
+  }
+  return true;
 }
 
 async function openProject(name) {
