@@ -34,11 +34,20 @@ Abre la grabación ya montada: la pantalla abajo y la cámara encima, vinculadas
 
 Para que la vista previa vaya fluida, los videos que Windows no reproduce bien (como el 4K MJPEG de la Osmo) usan una copia ligera que se borra sola a los 30 días sin uso.
 
+## Filtros de color
+
+Con la cámara activa, el botón «Filtros» sobre la vista previa abre una galería con miniaturas en vivo e intensidad:
+
+- **Cine**: ocho filtros incluidos (Teal & Orange, Bleach Bypass, Noir…).
+- **Tus LUTs**: los `.cube` 3D que estén en `~/Videos/LUTs`; cada subcarpeta es un grupo. Los de D-Log van aparte: sobre video normal queman la imagen.
+
+El video **se guarda original**, con el filtro anotado en el archivo. El editor lo aplica al abrirlo, se puede cambiar o quitar ahí, y queda en la imagen al exportar.
+
 ## Estructura
 
 | Carpeta | Qué es |
 |---|---|
-| `core/` | Motor de grabación (ffmpeg + `ddagrab`), estado compartido, recuadro de grabación y, en `editor/`, copias ligeras y exportación |
+| `core/` | Motor de grabación (ffmpeg + `ddagrab`), estado compartido, recuadro de grabación, filtros de color (`looks.rs`) y, en `editor/`, copias ligeras y exportación |
 | `cli/` | Binario `grabador`: CLI con salida JSON y servidor MCP por stdio |
 | `src-tauri/` + `ui/` | App de escritorio (Tauri 2, HTML/CSS/JS sin bundler); el editor está en `ui/editor/` |
 | `ui-tests/` | Pruebas de la edición: `node --test "ui-tests/*.mjs"` |
