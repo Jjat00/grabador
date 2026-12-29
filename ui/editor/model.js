@@ -7,7 +7,12 @@ let nextId = Date.now();
 export const newId = () => (nextId++).toString(36);
 
 export const end = (c) => c.start + c.frames;
-export const duration = (p) => p.clips.reduce((max, c) => Math.max(max, end(c)), 0);
+/** Donde termina todo lo que hay en la línea de tiempo. */
+export const extent = (p) => p.clips.reduce((max, c) => Math.max(max, end(c)), 0);
+/** Duración del video: la música que sobra al final no lo alarga. */
+export const duration = (p) => p.clips.filter((c) => c.track > 0).reduce((max, c) => Math.max(max, end(c)), 0) || extent(p);
+/** El clip hasta donde termina el video, para que su fundido de salida se oiga. */
+export const audible = (p, c) => ({ ...c, frames: Math.min(c.frames, duration(p) - c.start) });
 export const find = (p, id) => p.clips.find((c) => c.id === id);
 /** Segundos del archivo que recorren `frames` cuadros del clip. */
 const sourceTime = (p, c, frames) => (frames / p.fps) * c.speed;

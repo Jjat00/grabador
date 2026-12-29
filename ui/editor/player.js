@@ -1,6 +1,6 @@
 // Vista previa: reproduce los clips con <video>/<audio> y los compone en un canvas.
 
-import { duration, end } from "./model.js";
+import { audible, duration, end } from "./model.js";
 import { cornerRadius, drawText, fadeAt } from "./draw.js";
 
 const { convertFileSrc } = window.__TAURI__.core;
@@ -127,7 +127,7 @@ export class Player {
       el.gain = this.audio.createGain();
       this.audio.createMediaElementSource(el).connect(el.gain).connect(this.audio.destination);
     }
-    if (el.gain) el.gain.gain.value = on ? c.volume * fadeAt(c, this.frame) : 0;
+    if (el.gain) el.gain.gain.value = on ? c.volume * fadeAt(audible(p, c), this.frame) : 0;
     if (!el.readyState) return;
     const late = time - el.currentTime;
     if (!this.playing || !on) {

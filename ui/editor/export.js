@@ -1,6 +1,6 @@
 // Convierte el proyecto en el trabajo que exporta el core (core/src/editor/export.rs).
 
-import { duration, joined } from "./model.js";
+import { audible, duration, joined } from "./model.js";
 import { cornerRadius, drawText } from "./draw.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -47,6 +47,8 @@ export async function buildJob(p, media, { height, quality, loudness, output }) 
     });
   }
   const sounds = clips
+    .map((c) => audible(p, c))
+    .filter((c) => c.frames > 0)
     .filter((c) => (c.kind === "video" || c.kind === "audio") && c.volume > 0 && media(c.path)?.hasAudio)
     .map((c) => ({ path: c.path, start: c.start, frames: c.frames, sourceIn: c.in, speed: c.speed, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut }));
   return { width: even(p.width * k), height: even(height), fps: p.fps, frames: duration(p), quality, output, loudness, layers, sounds };
