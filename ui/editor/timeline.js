@@ -1,6 +1,6 @@
 // Línea de tiempo en un canvas: clips con miniaturas y ondas, arrastrar, recortar y zoom.
 
-import { duration, end, extent, find, freeTrack, move, trim, withLinks } from "./model.js";
+import { duration, end, extent, find, freeTrack, moveOrStack, trim, withLinks } from "./model.js";
 
 const { convertFileSrc } = window.__TAURI__.core;
 const HEAD = 46; // ancho de los nombres de pista
@@ -25,6 +25,7 @@ export class Timeline {
     this.scrollY = 0;
     this.strips = new Map(); // ruta → tira de miniaturas
     this.snapLine = null;
+    this.together = true; // pantalla y cámara se mueven, recortan y borran juntas
     this.marks = []; // rangos señalados (silencios por quitar)
     canvas.addEventListener("pointerdown", (e) => this.#down(e));
     canvas.addEventListener("pointermove", (e) => this.#hover(e));
@@ -92,6 +93,11 @@ export class Timeline {
     if (x > this.width - 30 || x < HEAD) this.scroll += x - HEAD - 60;
   }
 
+  /** Los clips elegidos y, si van juntas, sus parejas. Alt hace lo contrario por una vez. */
+  group(ids, alt = false) {
+    return this.together !== alt ? withLinks(this.store.project, ids) : ids;
+  }
+
   // ---------- gestos ----------
 
   #hover(e) {
@@ -142,9 +148,7 @@ export class Timeline {
     const add = e.shiftKey || e.ctrlKey;
     if (add || !store.selection.has(clip.id)) store.select([clip.id], add);
     if (add) return;
-    // Alt: solo este clip, sin su pareja vinculada.
-    const picked = store.selection.size > 1 ? [...store.selection] : [clip.id];
-    const ids = e.altKey ? [clip.id] : withLinks(store.project, picked);
+    const ids = this.group([...store.selection], e.altKey);
     const edge = this.#edge(clip, x);
     if (edge) this.#trimClip(clip, ids, edge, x);
     else this.#moveClips(clip, ids, x, y);
@@ -168,15 +172,16 @@ export class Timeline {
     const { store } = this;
     const moving = store.project.clips.filter((c) => ids.includes(c.id));
     const edges = moving.flatMap((c) => [c.start, end(c)]);
+    const rows = this.rows(); // las de antes: al aparecer una pista, las demás se corren
     let last = null, started = false;
     this.#drag((ev) => {
       if (!started && Math.hypot(ev.offsetX - x0, ev.offsetY - y0) < 4) return;
       started = true;
       this.canvas.style.cursor = "grabbing";
       const delta = this.#snap(Math.round((ev.offsetX - x0) / this.scale), edges, ids);
-      const row = this.rows().find((r) => ev.offsetY >= r.y && ev.offsetY < r.y + r.h);
+      const row = rows.find((r) => ev.offsetY >= r.y && ev.offsetY < r.y + r.h);
       const track = row && row.track > 0 === clip.track > 0 ? row.track : clip.track;
-      const attempt = (p, d, t) => move(p, ids, d, (c) => (c.id === clip.id ? t : c.track));
+      const attempt = (p, d, t) => moveOrStack(p, ids, d, (c) => (c.id === clip.id ? t : c.track));
       store.live((p) => {
         if (attempt(p, delta, track)) last = [delta, track];
         else if (last) attempt(p, ...last); // no cabe: se queda en el último lugar válido
@@ -228,7 +233,7 @@ export class Timeline {
     ctx.fillRect(0, 0, width, height);
 
     const rows = this.rows();
-    const linked = new Set(withLinks(p, [...store.selection]));
+    const linked = new Set(this.group([...store.selection]));
     ctx.save();
     ctx.beginPath();
     ctx.rect(HEAD, RULER, width - HEAD, height - RULER);

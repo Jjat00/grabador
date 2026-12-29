@@ -26,7 +26,7 @@ Requiere [ffmpeg](https://ffmpeg.org) en el `PATH` (`winget install ffmpeg`).
 
 Abre la grabación ya montada: la pantalla abajo y la cámara encima, vinculadas (lo que cortas en una se corta en la otra). Los proyectos se guardan solos y los originales nunca se tocan.
 
-- **Cortar** (S), quitar lo de antes o después del cursor (Q / W), borrar cerrando el hueco (Supr), recortar arrastrando los bordes, mover entre pistas, velocidad de 0,25× a 8×, deshacer.
+- **Cortar** (S), quitar lo de antes o después del cursor (Q / W), borrar cerrando el hueco (Supr), recortar arrastrando los bordes, mover entre pistas (pantalla y cámara juntas o por separado, con el botón «Juntas»), velocidad de 0,25× a 8×, deshacer.
 - **Quitar silencios**: busca las pausas sin voz, las muestra en rojo y las quita todas de una vez.
 - **Cámara encima**: arrástrala o cámbiale el tamaño en la vista previa; esquinas, mitad y mitad, círculo, bordes redondeados, recorte y opacidad. «Aplicar a toda la pista» copia el diseño a los demás cortes.
 - **Agregar** (o arrastrar) videos, música, voces e imágenes; volumen y fundidos por clip. **Textos** con fondo, color y tamaño.

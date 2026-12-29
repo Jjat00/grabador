@@ -126,6 +126,14 @@ export function move(p, ids, delta, trackOf = (c) => c.track) {
   return true;
 }
 
+/** Como `move`, pero si ahí no caben sube (o baja, en audio) a las pistas libres más cercanas. */
+export function moveOrStack(p, ids, delta, trackOf = (c) => c.track) {
+  for (let n = 0; n < 50; n++) {
+    if (move(p, ids, delta, (c) => trackOf(c) + n * Math.sign(c.track))) return true;
+  }
+  return false;
+}
+
 /** Lleva el borde ("start" o "end") de los clips a `frame`, hasta donde se pueda. */
 export function trim(p, ids, edge, frame, durationOf) {
   const clips = p.clips.filter((c) => ids.includes(c.id));

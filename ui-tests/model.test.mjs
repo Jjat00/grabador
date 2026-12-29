@@ -163,3 +163,14 @@ test("lo que se mueve en un formato manda en los siguientes", () => {
   m.resize(p, 1920, 1080);
   assert.deepEqual(camera.box, { x: 0, y: 0, w: 600, h: 338 });
 });
+
+test("un corte sin hueco a los lados se mueve subiendo de pista", () => {
+  const p = sample();
+  m.split(p, 40);
+  assert.equal(m.moveOrStack(p, ["c"], 10), true); // solo la cámara
+  assert.deepEqual([m.find(p, "c").track, m.find(p, "c").start, m.find(p, "s").start], [3, 10, 0]);
+  const q = sample();
+  m.split(q, 40);
+  assert.equal(m.moveOrStack(q, ["s", "c"], 10), true); // las dos, en el mismo orden
+  assert.deepEqual([m.find(q, "s").track, m.find(q, "c").track], [3, 4]);
+});

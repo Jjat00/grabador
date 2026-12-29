@@ -272,7 +272,7 @@ export class Inspector {
     const list = document.createElement("dl");
     for (const [key, what] of [
       ["Espacio", "Reproducir"], ["S", "Cortar en el cursor"], ["Q / W", "Quitar lo de antes / después"],
-      ["Supr", "Borrar y cerrar el hueco"], ["Mayús+Supr", "Borrar y dejar el hueco"], ["Alt+arrastrar", "Mover sin su pareja"],
+      ["Supr", "Borrar y cerrar el hueco"], ["Mayús+Supr", "Borrar y dejar el hueco"], ["J", "Pantalla y cámara juntas o por separado"], ["Mayús+clic", "Elegir varios"],
       ["← →", "Un cuadro (Mayús: 1 s)"], ["Ctrl+rueda", "Acercar"], ["Ctrl+Z / Y", "Deshacer / rehacer"], ["T", "Texto"],
     ]) {
       const dt = document.createElement("dt"), dd = document.createElement("dd");

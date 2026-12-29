@@ -290,10 +290,19 @@ function split() {
   store.edit((p) => m.split(p, at, hit.length ? hit.map((c) => c.id) : undefined));
 }
 
-function remove({ ripple = true, alone = false } = {}) {
+function remove({ ripple = true, alt = false } = {}) {
   if (!store.selection.size) return;
-  store.edit((p) => m.remove(p, alone ? [...store.selection] : m.withLinks(p, [...store.selection]), ripple));
+  store.edit((p) => m.remove(p, timeline.group([...store.selection], alt), ripple));
   player.seek(player.frame);
+}
+
+/** Pantalla y cámara juntas, o cada una por su lado. Se recuerda. */
+function setTogether(on) {
+  timeline.together = on;
+  localStorage.setItem("juntas", on ? "1" : "0");
+  $("together").classList.toggle("on", on);
+  $("together").setAttribute("aria-pressed", on);
+  timeline.draw();
 }
 
 /** Quita desde el corte anterior hasta el cursor, o del cursor al siguiente. */
@@ -328,6 +337,7 @@ const actions = {
   split,
   remove: () => remove(),
   silences: () => silence.toggle(),
+  together: () => { setTogether(!timeline.together); toast(timeline.together ? "Pantalla y cámara juntas" : "Cada clip por separado (Mayús+clic elige varios)"); },
   undo: () => store.undo(),
   redo: () => store.redo(),
   play: () => player.toggle(),
@@ -349,8 +359,9 @@ const keys = {
   q: () => trimToCursor(true),
   w: () => trimToCursor(false),
   t: addText,
-  Delete: (e) => remove({ ripple: !e.shiftKey, alone: e.altKey }),
-  Backspace: (e) => remove({ ripple: !e.shiftKey, alone: e.altKey }),
+  j: () => setTogether(!timeline.together),
+  Delete: (e) => remove({ ripple: !e.shiftKey, alt: e.altKey }),
+  Backspace: (e) => remove({ ripple: !e.shiftKey, alt: e.altKey }),
   ArrowLeft: (e) => { player.toggle(false); player.seek(cursor() - (e.shiftKey ? store.project.fps : 1)); },
   ArrowRight: (e) => { player.toggle(false); player.seek(cursor() + (e.shiftKey ? store.project.fps : 1)); },
   Home: () => player.seek(0),
@@ -447,6 +458,8 @@ win.onCloseRequested(async (e) => {
 });
 
 listen("abrir", ({ payload }) => openRecording(payload).catch(fail));
+
+setTogether(localStorage.getItem("juntas") !== "0");
 
 (async () => {
   await document.fonts.load('700 20px "Inter"');
