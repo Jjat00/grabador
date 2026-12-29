@@ -18,6 +18,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Error que devuelve una tarea cancelada por el usuario.
 pub const CANCELLED: &str = "Cancelado";
 
+/// Opciones de entrada que corrigen la etiqueta de color de `Media::mislabeled`.
+/// Va antes de decodificar: después, ffmpeg ya dio por hecho el rango completo.
+const FIX_LABEL: [&str; 2] = ["-bsf:v", "h264_metadata=video_full_range_flag=0:matrix_coefficients=1"];
+
 /// Corre ffmpeg hasta el final avisando los segundos ya procesados. Muere si se
 /// cierra la app o si `cancel` se activa.
 fn run_ffmpeg(args: &[String], cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<()> {

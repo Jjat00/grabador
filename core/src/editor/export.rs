@@ -4,7 +4,7 @@
 //! recodificar: con 100 cortes, un solo ffmpeg abriría 100 decodificadores 4K.
 //! Los tramos se cortan en cuadros exactos. El audio se mezcla aparte, entero.
 
-use super::{run_ffmpeg, strings, CANCELLED};
+use super::{run_ffmpeg, strings, CANCELLED, FIX_LABEL};
 use crate::{detect_encoder, encoder_args, Result};
 use serde::Deserialize;
 use std::fs;
@@ -50,6 +50,8 @@ pub struct Layer {
     pub still: bool,
     /// Ancho del archivo, si es MJPEG: se puede decodificar ya reducido.
     pub mjpeg_width: Option<u32>,
+    /// Ver `Media::mislabeled`.
+    pub mislabeled: bool,
     pub start: u64,
     pub frames: u64,
     pub source_in: f64,
@@ -277,7 +279,7 @@ fn video_graph(job: &ExportJob, (from, to): (u64, u64)) -> (Vec<String>, String)
         );
     }
     let layers = graph.matches("]overlay=").count();
-    graph += &format!(";[b{layers}]format=yuv420p[out]");
+    graph += &format!(";[b{layers}]format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709[out]");
     (inputs, graph)
 }
 
@@ -292,6 +294,9 @@ fn layer_input(l: &Layer, fps: u32, first: u64, last: u64) -> Vec<String> {
         let needed = l.width as f64 / (1.0 - l.crop[0] - l.crop[2]).max(0.01);
         let lowres = (width as f64 / needed.max(1.0)).log2().floor().clamp(0.0, 3.0);
         a.extend(strings(&["-lowres", &format!("{lowres}")]));
+    }
+    if l.mislabeled {
+        a.extend(strings(&FIX_LABEL));
     }
     // 2 ms antes: el redondeo del tiempo podría saltarse el primer cuadro.
     let from = (l.source_in + seconds(first) * l.speed - 0.002).max(0.0);
@@ -373,7 +378,7 @@ mod tests {
 
     fn layer(start: u64, frames: u64) -> Layer {
         Layer {
-            path: "a.mp4".into(), still: false, mjpeg_width: None, start, frames, source_in: 1.0, speed: 1.0,
+            path: "a.mp4".into(), still: false, mjpeg_width: None, mislabeled: false, start, frames, source_in: 1.0, speed: 1.0,
             x: 0, y: 0, width: 1920, height: 1080, crop: [0.0; 4], mask: None, opacity: 1.0, fade_in: 0, fade_out: 0,
         }
     }

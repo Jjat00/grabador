@@ -40,7 +40,7 @@ export async function buildJob(p, media, { height, quality, loudness, output }) 
     }
     const m = media(c.path);
     layers.push({
-      path, mask, still: c.kind !== "video", mjpegWidth: m?.codec === "mjpeg" ? m.width : null,
+      path, mask, still: c.kind !== "video", mjpegWidth: m?.codec === "mjpeg" ? m.width : null, mislabeled: Boolean(m?.mislabeled),
       start: c.start, frames: c.frames, sourceIn: c.in, speed: c.speed,
       x: Math.round((c.box.x * k) / 2) * 2, y: Math.round((c.box.y * k) / 2) * 2, width: w, height: h,
       crop: c.crop, opacity: c.opacity, fadeIn: c.fadeIn, fadeOut: c.fadeOut,

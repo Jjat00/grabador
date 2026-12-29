@@ -1,7 +1,7 @@
 //! Archivos del editor: qué son, y lo que la vista previa necesita de cada uno
 //! (copia ligera, forma de onda y miniaturas). Se guarda en caché.
 
-use super::{run_ffmpeg, strings};
+use super::{run_ffmpeg, strings, FIX_LABEL};
 use crate::{app_dir, detect_encoder, encoder_args, ffmpeg, hidden, tool, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -40,6 +40,9 @@ pub struct Media {
     /// Volumen máximo (0-255) de cada 1/50 s.
     pub peaks: Vec<u8>,
     pub codec: String,
+    /// Pantalla grabada por una versión anterior: en rango limitado pero con la
+    /// etiqueta de rango completo (ver `SCREEN_COLOR` en lib.rs).
+    pub mislabeled: bool,
     #[serde(skip)]
     pix_fmt: String,
     #[serde(skip)]
@@ -128,7 +131,7 @@ fn plays_in_webview(m: &Media) -> bool {
 fn probe(path: &str) -> Result<Media> {
     let out = hidden(&tool("ffprobe")?)
         .args(["-v", "error", "-of", "json", "-show_entries"])
-        .arg("format=duration:stream=codec_type,codec_name,pix_fmt,color_range,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:stream_side_data=rotation")
+        .arg("format=duration:stream=codec_type,codec_name,pix_fmt,color_range,color_space,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:stream_side_data=rotation")
         .arg(path)
         .output()
         .map_err(|e| e.to_string())?;
@@ -155,7 +158,8 @@ fn parse_probe(path: &str, json: &serde_json::Value) -> Option<Media> {
     };
     m.codec = v["codec_name"].as_str().unwrap_or("").into();
     m.pix_fmt = v["pix_fmt"].as_str().unwrap_or("").into();
-    m.full_range = v["color_range"] == "pc";
+    m.mislabeled = v["color_space"] == "gbr" && m.pix_fmt.starts_with("yuv");
+    m.full_range = v["color_range"] == "pc" && !m.mislabeled;
     m.width = v["width"].as_u64()? as u32;
     m.height = v["height"].as_u64()? as u32;
     let rotation = v["side_data_list"].as_array().and_then(|l| l.iter().find_map(|d| d["rotation"].as_f64())).unwrap_or(0.0);
@@ -206,6 +210,9 @@ fn make_proxy(m: &Media, dir: &Path, progress: &mut dyn FnMut(f64)) -> Result<Pa
         if ["mjpeg", "h264", "hevc", "vp9", "av1"].contains(&m.codec.as_str()) {
             args.extend(["-c:v", &decoder]);
         }
+        if m.mislabeled {
+            args.extend(FIX_LABEL);
+        }
         args.extend(["-i", &m.path, "-map", "0:v:0", "-map", "0:a:0?", "-vf", &vf, "-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "26"]);
         args.extend(tail);
         if m.full_range {
@@ -218,7 +225,8 @@ fn make_proxy(m: &Media, dir: &Path, progress: &mut dyn FnMut(f64)) -> Result<Pa
     }
     let (enc, pix) = encoder_args(&encoder, 26);
     let vf = format!("scale={w}:{h}:flags=bilinear,format={pix}");
-    let mut args = vec!["-i", &m.path, "-map", "0:v:0", "-map", "0:a:0?", "-vf", &vf];
+    let mut args = if m.mislabeled { FIX_LABEL.to_vec() } else { vec![] };
+    args.extend(["-i", &m.path, "-map", "0:v:0", "-map", "0:a:0?", "-vf", &vf]);
     args.extend(enc.iter().map(String::as_str));
     args.extend(tail);
     convert(&args, &out, m.duration, progress)?;
@@ -257,6 +265,16 @@ fn peaks_of(pcm: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn detects_mislabeled_screen_recordings() {
+        let probe = |space: &str| {
+            parse_probe("a.mp4", &json!({"format": {}, "streams": [{"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuvj420p",
+                "color_range": "pc", "color_space": space, "width": 1920, "height": 1080, "avg_frame_rate": "30/1", "duration": "1"}]})).unwrap()
+        };
+        assert_eq!((probe("gbr").mislabeled, probe("gbr").full_range), (true, false));
+        assert_eq!((probe("bt709").mislabeled, probe("bt709").full_range), (false, true));
+    }
 
     #[test]
     fn reads_rotated_video() {
