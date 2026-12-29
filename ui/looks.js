@@ -94,6 +94,7 @@ export const lookName = (looks, id) => looks.find((l) => l.id === id)?.name ?? i
 const LOG = "Conversión D-Log";
 const groupOf = (l) => (l.log ? LOG : l.group);
 const THUMB = { width: 160, height: 90 };
+const THUMB_TALL = { width: 120, height: 120 }; // con la cámara en vertical, para que quepa la cara
 
 /** Selector de filtros con miniaturas en vivo e intensidad. */
 export class Gallery {
@@ -125,7 +126,7 @@ export class Gallery {
     const items = [{ id: null, name: "Sin filtro" }, ...this.looks.filter((l) => groupOf(l) === this.select.value)];
     for (const { id, name } of items) {
       const button = document.createElement("button");
-      const canvas = Object.assign(document.createElement("canvas"), THUMB), label = document.createElement("span");
+      const canvas = Object.assign(document.createElement("canvas"), { width: this.small.width, height: this.small.height }), label = document.createElement("span");
       label.textContent = button.title = name;
       button.append(canvas, label);
       button.onclick = () => { button.blur(); this.pick(id); };
@@ -145,11 +146,12 @@ export class Gallery {
     const width = source?.videoWidth ?? source?.naturalWidth, height = source?.videoHeight ?? source?.naturalHeight;
     if (!width) return;
     // Una sola reducción para todas: después cada filtro cuesta casi nada.
-    // En vertical, la cara suele quedar en el tercio de arriba.
-    const { small } = this, k = Math.max(THUMB.width / width, THUMB.height / height);
-    small.getContext("2d").drawImage(source, (THUMB.width - width * k) / 2, (THUMB.height - height * k) * (height > width ? 0.3 : 0.5), width * k, height * k);
+    const { small } = this, size = height > width ? THUMB_TALL : THUMB;
+    if (small.width !== size.width) for (const c of [small, ...this.tiles.map((t) => t.ctx.canvas)]) Object.assign(c, size);
+    const k = Math.max(size.width / width, size.height / height);
+    small.getContext("2d").drawImage(source, (size.width - width * k) / 2, (size.height - height * k) / 2, width * k, height * k);
     for (const { id, ctx } of this.tiles) {
-      const picture = id ? this.renderer.draw(small, THUMB.width, THUMB.height, { id, strength: look?.strength ?? 1 }) : small;
+      const picture = id ? this.renderer.draw(small, size.width, size.height, { id, strength: look?.strength ?? 1 }) : small;
       if (picture) ctx.drawImage(picture, 0, 0);
     }
   }

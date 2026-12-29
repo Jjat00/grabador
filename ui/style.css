@@ -102,7 +102,7 @@ body.choosing .screen img { filter: none; }
 .looks { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px; padding: 12px 20px; background: var(--card); }
 .look-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 8px; align-content: start; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #333 transparent; }
 .look-grid button { display: grid; gap: 4px; min-width: 0; padding: 2px; text-align: left; border: 1px solid transparent; }
-.look-grid canvas { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; }
+.look-grid canvas { width: 100%; background: #000; display: block; }
 .look-grid span { padding: 0 2px 2px; font-size: 10.5px; line-height: 1.2; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .look-grid button:hover span { color: #fff; }
 .look-grid button.on { border-color: var(--cyan); }
@@ -131,6 +131,8 @@ body.max .screen { flex: 1; min-height: 0; aspect-ratio: auto !important; backgr
 body.max .screen img, body.max .screen canvas { object-fit: contain; filter: none; }
 body.max .screen img.pip, body.max .screen canvas.pip { width: 24%; }
 body.max .screen.tall-pip img.pip, body.max .screen.tall-pip canvas.pip { width: 11%; }
+
+body.max .looks { height: min(56vh, 560px) !important; }
 
 /* grabando */
 body.rec .screen { border-color: rgba(229,72,77,.5); }

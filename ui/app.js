@@ -69,11 +69,12 @@ async function run(fn) {
 
 // Maximizada, la ventana manda y la vista previa ocupa el espacio (style.css, body.max).
 let maximized = false;
+const WIDTH = 400;
 
 async function fitWindow() {
   if (maximized) return;
   const height = Math.ceil($("app").getBoundingClientRect().height);
-  await win.setSize(new LogicalSize(400, height));
+  await win.setSize(new LogicalSize(WIDTH, height));
 }
 
 // ---------- vista previa ----------
@@ -101,8 +102,18 @@ function setStream(img, url) {
 // La ventana toma la proporción de lo que se muestra (pantalla o cámara).
 function fitAspect() {
   const img = $("preview");
-  // Una imagen vertical a todo el ancho no cabría en la pantalla: va en un cuadro casi cuadrado.
-  const ratio = isTall(img) ? "10 / 11" : `${img.naturalWidth} / ${img.naturalHeight}`;
+  let ratio = `${img.naturalWidth} / ${img.naturalHeight}`;
+  if (isTall(img)) {
+    // Maximizada no se usa; y mientras cambia de tamaño (`maximized` llega un poco
+    // después), ajustar el alto la devolvería a pequeña.
+    if (maximized || innerWidth > WIDTH + 20) ratio = $("screen").style.aspectRatio;
+    else {
+      // A todo el ancho, la ventana no cabría en la pantalla: usa el alto que queda.
+      const { width, height } = $("screen").getBoundingClientRect();
+      const free = screen.availHeight - ($("app").getBoundingClientRect().height - height) - 8;
+      ratio = `${Math.round(width)} / ${Math.round(Math.max(200, Math.min(free, (width * 16) / 9)))}`;
+    }
+  }
   $("screen").classList.toggle("tall", isTall(img));
   $("screen").classList.toggle("tall-pip", isTall($("pip")));
   if (img.naturalWidth && $("screen").style.aspectRatio !== ratio) {
