@@ -45,6 +45,8 @@ pub struct Media {
     pix_fmt: String,
     #[serde(skip)]
     rotated: bool,
+    #[serde(skip)]
+    full_range: bool,
 }
 
 /// Analiza un archivo y deja listo lo que usa la vista previa. La primera vez
@@ -127,7 +129,7 @@ fn plays_in_webview(m: &Media) -> bool {
 fn probe(path: &str) -> Result<Media> {
     let out = hidden(&tool("ffprobe")?)
         .args(["-v", "error", "-of", "json", "-show_entries"])
-        .arg("format=duration:stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:stream_side_data=rotation")
+        .arg("format=duration:stream=codec_type,codec_name,pix_fmt,color_range,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:stream_side_data=rotation")
         .arg(path)
         .output()
         .map_err(|e| e.to_string())?;
@@ -154,6 +156,7 @@ fn parse_probe(path: &str, json: &serde_json::Value) -> Option<Media> {
     };
     m.codec = v["codec_name"].as_str().unwrap_or("").into();
     m.pix_fmt = v["pix_fmt"].as_str().unwrap_or("").into();
+    m.full_range = v["color_range"] == "pc";
     m.width = v["width"].as_u64()? as u32;
     m.height = v["height"].as_u64()? as u32;
     let rotation = v["side_data_list"].as_array().and_then(|l| l.iter().find_map(|d| d["rotation"].as_f64())).unwrap_or(0.0);
@@ -206,6 +209,10 @@ fn make_proxy(m: &Media, dir: &Path, progress: &mut dyn FnMut(f64)) -> Result<Pa
         }
         args.extend(["-i", &m.path, "-map", "0:v:0", "-map", "0:a:0?", "-vf", &vf, "-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "26"]);
         args.extend(tail);
+        if m.full_range {
+            // La GPU no convierte el rango y lo anota mal: se vería con más contraste.
+            args.extend(["-bsf:v", "h264_metadata=video_full_range_flag=1"]);
+        }
         if convert(&args, &out, m.duration, progress).is_ok() {
             return Ok(out);
         }
