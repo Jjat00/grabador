@@ -34,11 +34,8 @@ impl PreviewTarget {
 pub struct PreviewStream {
     target: PreviewTarget,
     /// Un ffmpeg por fuente: en el mismo proceso, ffmpeg frena a la que va adelante.
-    children: Vec<(Child, Option<HANDLE>)>,
+    children: Vec<(Child, KillOnClose)>,
 }
-
-// El HANDLE del job solo se usa para cerrarlo al soltar el stream.
-unsafe impl Send for PreviewStream {}
 
 impl PreviewStream {
     pub fn start(target: PreviewTarget) -> Result<Self> {
@@ -66,7 +63,7 @@ impl PreviewStream {
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| e.to_string())?;
-            let job = unsafe { kill_on_close(&child) };
+            let job = KillOnClose::new(&child);
             stream.children.push((child, job));
         }
         Ok(stream)
@@ -83,17 +80,34 @@ impl PreviewStream {
 
 impl Drop for PreviewStream {
     fn drop(&mut self) {
-        for (child, job) in &mut self.children {
+        for (child, _) in &mut self.children {
             let _ = child.kill();
             let _ = child.wait();
-            if let Some(job) = job.take() {
-                unsafe {
-                    let _ = CloseHandle(job);
-                }
-            }
         }
         let _ = fs::remove_file(preview_file(false, false));
         let _ = fs::remove_file(preview_file(false, true));
+    }
+}
+
+/// Mientras viva, ata el proceso a la app: si la app se cierra de golpe, muere con ella.
+pub(crate) struct KillOnClose(Option<HANDLE>);
+
+// El HANDLE solo se usa para cerrarlo.
+unsafe impl Send for KillOnClose {}
+
+impl KillOnClose {
+    pub(crate) fn new(child: &Child) -> Self {
+        Self(unsafe { kill_on_close(child) })
+    }
+}
+
+impl Drop for KillOnClose {
+    fn drop(&mut self) {
+        if let Some(job) = self.0.take() {
+            unsafe {
+                let _ = CloseHandle(job);
+            }
+        }
     }
 }
 

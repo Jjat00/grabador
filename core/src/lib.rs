@@ -5,6 +5,7 @@
 //! así cualquier interfaz ve (y puede detener) una grabación iniciada por otra.
 
 pub mod camera;
+pub mod editor;
 mod overlay;
 mod preview;
 
@@ -305,12 +306,17 @@ fn detach_std_handles() {
 }
 
 pub fn ffmpeg() -> Result<PathBuf> {
+    tool("ffmpeg")
+}
+
+/// Un programa de ffmpeg ("ffmpeg" o "ffprobe").
+fn tool(name: &str) -> Result<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     dirs.push(env_path("LOCALAPPDATA").join("Microsoft").join("WinGet").join("Links"));
     dirs.into_iter()
-        .map(|d| d.join("ffmpeg.exe"))
+        .map(|d| d.join(format!("{name}.exe")))
         .find(|p| p.is_file())
-        .ok_or_else(|| "No se encontró ffmpeg. Instálalo con: winget install ffmpeg".into())
+        .ok_or_else(|| format!("No se encontró {name}. Instálalo con: winget install ffmpeg"))
 }
 
 // ---------- monitores ----------
@@ -384,6 +390,14 @@ pub fn save_config(cfg: &Config) {
 }
 
 /// Prueba los encoders por hardware y cachea el primero que funcione.
+/// Argumentos de un codificador con calidad `q` (menor = mejor) y su formato de píxel.
+fn encoder_args(encoder: &str, q: u32) -> (Vec<String>, &'static str) {
+    let (name, args, pix) = ENCODERS.iter().find(|(n, _, _)| *n == encoder).unwrap_or(&ENCODERS[3]);
+    let mut a = vec!["-c:v".to_string(), name.to_string()];
+    a.extend(args.iter().map(|s| s.replace("{q}", &q.to_string())));
+    (a, pix)
+}
+
 pub fn detect_encoder() -> Result<String> {
     let mut cfg = get_config();
     if let Some(enc) = &cfg.encoder {
