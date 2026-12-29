@@ -228,7 +228,7 @@ fn make_proxy(m: &Media, dir: &Path, progress: &mut dyn FnMut(f64)) -> Result<Pa
 fn make_thumbs(m: &Media, dir: &Path) -> Option<String> {
     let out = dir.join("thumbs.jpg");
     let count = (m.duration / m.thumb_step).ceil().max(1.0);
-    let vf = format!("fps=1/{},scale=-2:{THUMB_HEIGHT},tile={count}x1", m.thumb_step);
+    let vf = format!("fps=1/{},scale=-2:{THUMB_HEIGHT},tpad=stop=2:stop_mode=clone,tile={count}x1", m.thumb_step);
     // Solo fotogramas clave: recorre un video largo en segundos.
     let args = ["-skip_frame", "nokey", "-i", &m.proxy, "-an", "-vf", &vf, "-frames:v", "1", "-q:v", "5"];
     convert(&args, &out, 1.0, &mut |_| {}).ok()?;
