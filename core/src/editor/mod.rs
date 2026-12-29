@@ -1,10 +1,13 @@
-//! Editor de video: prepara los archivos para la vista previa ([`media`]).
+//! Editor de video: prepara los archivos para la vista previa ([`media`]) y
+//! exporta el montaje ([`export`]).
 //!
 //! La interfaz (ui/editor.html) es dueña del proyecto y de la edición; aquí solo
 //! está lo que necesita ffmpeg.
 
+mod export;
 mod media;
 
+pub use export::{export, ExportJob, Layer, Sound};
 pub use media::{prepare, Media};
 
 use crate::{ffmpeg, hidden, preview, Result};
