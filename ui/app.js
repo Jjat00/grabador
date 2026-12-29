@@ -13,8 +13,6 @@ let cameras = [];
 let lastFile;
 let busy = false;
 let flashTimer;
-let previewUrl;
-let previewBusy = false;
 
 // ---------- utilidades ----------
 
@@ -68,16 +66,29 @@ async function fitWindow() {
 
 // ---------- vista previa ----------
 
-// Tauri entrega los bytes como ArrayBuffer o como Array según el comando.
-async function showFrame(data) {
-  const bytes = new Uint8Array(data ?? []);
-  if (!bytes.length) return;
+// La vista previa llega como stream MJPEG desde un servidor local de la app
+// (src-tauri/src/stream.rs): la <img> muestra cada cuadro en cuanto llega, sin
+// una llamada por cuadro (por IPC iba a 10-15 fps y con retraso).
+let streamBase;
+
+// Conecta (o cambia) el stream de una <img>; "" lo corta.
+function setStream(img, url) {
+  if (img.dataset.url === url) return;
+  img.dataset.url = url;
+  if (url) img.src = `${url}?t=${Date.now()}`;
+  else img.removeAttribute("src");
+}
+
+// Si el stream se corta (la app se suspendió, se reinició el servidor...), reconecta.
+["preview", "pip"].forEach((id) => $(id).addEventListener("error", () => {
+  const img = $(id), url = img.dataset.url;
+  img.dataset.url = "";
+  setTimeout(() => setStream(img, url), 500);
+}));
+
+// La ventana toma la proporción de lo que se muestra (pantalla o cámara).
+function fitAspect() {
   const img = $("preview");
-  const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
-  img.src = url;
-  await img.decode().catch(() => {});
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  previewUrl = url;
   const ratio = `${img.naturalWidth} / ${img.naturalHeight}`;
   if (img.naturalWidth && $("screen").style.aspectRatio !== ratio) {
     $("screen").style.aspectRatio = ratio;
@@ -86,32 +97,13 @@ async function showFrame(data) {
 }
 
 // Con "ambas", la cámara va en miniatura sobre la pantalla.
-async function showPip(data) {
-  const bytes = new Uint8Array(data ?? []);
-  const pip = $("pip");
-  if (!bytes.length) return;
-  const old = pip.src;
-  pip.src = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
-  await pip.decode().catch(() => {});
-  if (old) URL.revokeObjectURL(old);
-}
-
-// Lee el cuadro más reciente en cuanto termina de mostrar el anterior (~30 fps).
-async function previewLoop() {
-  await refreshPreview();
-  setTimeout(previewLoop, 15);
-}
-
-async function refreshPreview() {
-  if (previewBusy) return;
-  previewBusy = true;
+function refreshPreview() {
+  if (!streamBase) return;
   const src = source();
-  try {
-    await showFrame(await invoke("live_preview", { camera: src === "camara" }));
-    $("pip").classList.toggle("hidden", src !== "ambas");
-    if (src === "ambas") await showPip(await invoke("live_preview", { camera: true }));
-  } catch { /* sin vista previa: se queda la anterior */ }
-  previewBusy = false;
+  setStream($("preview"), `${streamBase}/${src === "camara" ? "camera" : "screen"}`);
+  setStream($("pip"), src === "ambas" ? `${streamBase}/camera` : "");
+  $("pip").classList.toggle("hidden", src !== "ambas");
+  fitAspect();
 }
 
 // ---------- ajustes ----------
@@ -282,16 +274,18 @@ $("pin").onclick = async () => {
   cfg = await invoke("get_config");
   paintSegments();
   await Promise.all([loadAudio(), loadMonitors(), loadCameras(), poll()]);
+  streamBase = await invoke("preview_url").catch(() => undefined);
   // Esperar el primer cuadro (máx. ~2 s) para mostrar la ventana ya con su tamaño final.
   for (let i = 0; i < 10 && !$("preview").naturalWidth; i++) {
-    await refreshPreview();
+    refreshPreview();
     if (!$("preview").naturalWidth) await sleep(200);
   }
   await fitWindow();
   await win.center();
   await win.show();
   setInterval(poll, 500);
-  previewLoop();
+  // Solo sigue cambios de fuente y de proporción: los cuadros llegan por el stream.
+  setInterval(refreshPreview, 250);
   setInterval(loadMonitors, 3000);
   setInterval(loadCameras, 10000);
   tick();

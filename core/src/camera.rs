@@ -136,7 +136,9 @@ pub(crate) fn input_args(name: &str, mode: &CameraMode, preview: bool) -> Vec<St
     a.extend(["-video_size".into(), format!("{}x{}", mode.width, mode.height), "-framerate".into(), mode.fps.clone()]);
     a.extend([if mode.compressed() { "-vcodec" } else { "-pixel_format" }.into(), mode.format.clone()]);
     if preview && mode.compressed() {
-        a.extend(["-lowres".into(), "2".into()]);
+        // Un solo hilo: repartir cuadros entre hilos agrega un cuadro de retraso
+        // por hilo, y uno solo a 1/4 de resolución da ~57 fps, de sobra para 30.
+        a.extend(["-lowres".into(), "2".into(), "-threads".into(), "1".into()]);
     }
     a.extend(["-i".into(), format!("video={name}")]);
     a

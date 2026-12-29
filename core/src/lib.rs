@@ -34,7 +34,9 @@ pub const WORKER_ARG: &str = "__worker";
 // encoder, argumentos ({q} = calidad), formato de píxel. Orden = preferencia.
 const ENCODERS: &[(&str, &[&str], &str)] = &[
     ("h264_nvenc", &["-preset", "p5", "-rc", "vbr", "-cq", "{q}", "-b:v", "0"], "yuv420p"),
-    ("h264_qsv", &["-preset", "faster", "-global_quality", "{q}"], "nv12"),
+    // Sin retener cuadros (async_depth/bf): si el archivo va >100 ms detrás de la
+    // vista previa, ffmpeg frena la captura y llega todo a tirones.
+    ("h264_qsv", &["-preset", "faster", "-global_quality", "{q}", "-async_depth", "1", "-bf", "0"], "nv12"),
     ("h264_amf", &["-quality", "quality", "-rc", "cqp", "-qp_i", "{q}", "-qp_p", "{q}"], "yuv420p"),
     ("libx264", &["-preset", "veryfast", "-crf", "{q}"], "yuv420p"),
 ];
@@ -57,8 +59,12 @@ fn config_file() -> PathBuf {
 fn stop_flag() -> PathBuf {
     app_dir().join("stop.flag")
 }
-fn log_file() -> PathBuf {
-    app_dir().join("ffmpeg.log")
+fn log_file(part: Part) -> PathBuf {
+    app_dir().join(match part {
+        Part::Screen => "ffmpeg.log",
+        Part::Camera => "ffmpeg_camara.log",
+        Part::Audio => "ffmpeg_audio.log",
+    })
 }
 /// JPEG de la vista previa de una fuente (pantalla o cámara), durante la
 /// grabación o en reposo (ver [`PreviewStream`]).
@@ -67,11 +73,38 @@ fn preview_file(recording: bool, camera: bool) -> PathBuf {
     app_dir().join(name)
 }
 
-// Vista previa: JPEG de 480 px a 30 fps que ffmpeg sobrescribe de forma atómica
-// y la app lee en bucle. Barato (480 px), y fluido para encuadrarse con la cámara.
+// Vista previa: JPEG de 480 px a 30 fps. Barato, y fluido para encuadrarse con la cámara.
+// Si la app está abierta (dejó sus puertos en `preview_ports.json`), ffmpeg le manda
+// cada cuadro por UDP local: un datagrama por JPEG, sin archivos. Con un archivo que
+// ffmpeg reemplazaba y la app leía, Windows hacía fallar el reemplazo mientras la
+// app lo tenía abierto y se perdía la mitad de los cuadros (10-15 fps).
+// Sin app, se escribe el archivo (lo lee [`live_preview`]).
 const PREVIEW_FPS: u32 = 30;
 const PREVIEW_SCALE: &str = "fps=30,scale=480:-2:flags=fast_bilinear,format=yuvj420p";
-const PREVIEW_OUTPUT: [&str; 10] = ["-c:v", "mjpeg", "-q:v", "5", "-f", "image2", "-update", "1", "-atomic_writing", "1"];
+const PREVIEW_CODEC: [&str; 4] = ["-c:v", "mjpeg", "-q:v", "5"];
+
+fn ports_file() -> PathBuf {
+    app_dir().join("preview_ports.json")
+}
+
+/// Puertos UDP (en 127.0.0.1) donde la app recibe la vista previa.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default)]
+#[serde(default)]
+pub struct PreviewPorts {
+    pub screen: u16,
+    pub camera: u16,
+}
+
+/// La app anuncia sus puertos; las grabaciones y vistas previas que empiecen
+/// después mandan ahí sus cuadros.
+pub fn set_preview_ports(ports: PreviewPorts) {
+    write_json(&ports_file(), &ports)
+}
+
+fn preview_port(camera: bool) -> Option<u16> {
+    let p: PreviewPorts = read_json(&ports_file());
+    Some(if camera { p.camera } else { p.screen }).filter(|&port| port != 0)
+}
 
 // ---------- tipos ----------
 
@@ -409,16 +442,17 @@ fn screen_source(monitor: u32, fps: u32) -> String {
 /// por la CPU. La vista previa también se reduce en la GPU y solo se bajan 480 px.
 /// Con `hwdownload` + conversión en CPU, en grabaciones largas la pantalla
 /// se iba frenando (de 30 a <1 FPS) y arrastraba al audio.
-fn screen_graph_qsv(monitor: u32, fps: u32) -> String {
+fn screen_graph_qsv(monitor: u32, fps: u32, clock: &Clock) -> String {
     let h = monitors()
         .into_iter()
         .find(|m| m.index == monitor)
         .map(|m| ((480.0 * m.height as f64 / m.width.max(1) as f64 / 2.0).round() as u32 * 2).max(2))
         .unwrap_or(270);
     format!(
-        "{},hwmap=derive_device=qsv,format=qsv,split=2[gs][qs];[gs]scale_qsv=format=nv12[vs];\
+        "{},{},hwmap=derive_device=qsv,format=qsv,split=2[gs][qs];[gs]scale_qsv=format=nv12[vs];\
          [qs]scale_qsv=w=480:h={h}:format=nv12,hwdownload,format=nv12,fps={PREVIEW_FPS},format=yuvj420p[ps]",
-        ddagrab(monitor, fps)
+        ddagrab(monitor, fps),
+        clock.screen_setpts(fps)
     )
 }
 
@@ -428,7 +462,45 @@ fn ddagrab(monitor: u32, fps: u32) -> String {
 
 /// Corrige el audio con sus marcas de tiempo: si se pierde un trozo, se rellena
 /// con silencio en vez de correr todo lo que sigue (eso desincronizaba la voz).
-const AUDIO_SYNC: &str = "aresample=async=1000";
+/// `first_pts=0`: silencio desde el cero común hasta que abre el micrófono.
+const AUDIO_SYNC: &str = "aresample=async=1000:first_pts=0";
+
+/// Cero común de una grabación, leído justo antes de lanzar ffmpeg.
+///
+/// La cámara, el micrófono y la pantalla abren uno tras otro. Por defecto ffmpeg
+/// pone en cero cada fuente por separado, así que la voz quedaba corrida lo que
+/// tardaba en abrir el micrófono (~0,6 s). Con `-copyts` y este cero, todas las
+/// marcas de tiempo son «segundos desde el lanzamiento», aunque cada fuente se
+/// grabe en su propio proceso (ver [`Part`]).
+#[derive(Clone, Copy, Debug)]
+struct Clock {
+    /// Reloj de DirectShow (`timeGetTime`), en segundos.
+    dshow: f64,
+    /// Hora Unix del mismo instante, para la pantalla (`RTCTIME` en ffmpeg).
+    epoch: f64,
+}
+
+impl Clock {
+    fn now() -> Self {
+        Self { dshow: unsafe { windows::Win32::Media::timeGetTime() } as f64 / 1000.0, epoch: now() }
+    }
+    /// Va antes de cada `-i` de DirectShow.
+    fn input_offset(&self) -> [String; 2] {
+        ["-itsoffset".into(), format!("-{:.3}", self.dshow)]
+    }
+    /// Va antes del `-i` de la cámara: marca cada cuadro con la hora en que llega.
+    /// Las marcas propias no sirven: la DJI Osmo manda ~29,97 fps marcados como
+    /// 30 exactos y no refleja los cuadros perdidos, y la imagen se iba corriendo
+    /// respecto a la voz (0,8 s en 8 minutos). El micrófono sí marca bien.
+    fn arrival_offset(&self) -> [String; 4] {
+        ["-use_wallclock_as_timestamps", "1", "-itsoffset", &format!("-{:.3}", self.epoch)].map(String::from)
+    }
+    /// ddagrab cuenta desde su primer cuadro: se le suma la hora de ese cuadro.
+    /// `fps` va después: al correr el inicio, el redondeo se comía cuadros sueltos.
+    fn screen_setpts(&self, fps: u32) -> String {
+        format!("setpts='PTS+(if(eq(N,0),st(0,RTCTIME/1000000-{:.3}),0)*0+ld(0))/TB',fps={fps}", self.epoch)
+    }
+}
 
 /// Color de las cámaras USB (lo que anuncia la Osmo: matriz BT.601, primarios
 /// BT.709). Se marca en el archivo para que todos lo interpreten igual.
@@ -453,25 +525,44 @@ fn clean_fps(fps: &str) -> String {
     if (f - f.round()).abs() < 0.01 { format!("{}", f.round()) } else { fps.to_string() }
 }
 
-fn preview_args(label: &str, file: PathBuf, limit: &[String]) -> Vec<String> {
+/// Salida de la vista previa de una fuente: por UDP a la app o, sin app, a archivo.
+fn preview_args(label: &str, recording: bool, camera: bool) -> Vec<String> {
     let mut a = vec!["-map".into(), label.into()];
-    a.extend(PREVIEW_OUTPUT.map(String::from));
-    a.extend(limit.iter().cloned());
-    a.push(file.to_string_lossy().into());
+    a.extend(PREVIEW_CODEC.map(String::from));
+    a.extend(["-fps_mode", "passthrough"].map(String::from));
+    match preview_port(camera) {
+        // flush_packets: cada JPEG sale entero en un datagrama. Si nadie escucha,
+        // los datagramas se pierden sin error y la grabación sigue igual.
+        Some(port) => {
+            a.extend(["-f", "mjpeg", "-flush_packets", "1"].map(String::from));
+            a.push(format!("udp://127.0.0.1:{port}?pkt_size=65507"));
+        }
+        None => {
+            a.extend(["-f", "image2", "-update", "1", "-atomic_writing", "1"].map(String::from));
+            a.push(preview_file(recording, camera).to_string_lossy().into());
+        }
+    }
     a
 }
 
-/// Una salida por fuente de video (pantalla y/o cámara, cada una a su resolución
-/// y FPS nativos) más un JPEG pequeño por fuente que se sobrescribe (preview en
-/// vivo). Cada fuente y el audio van en grafos separados, pero el audio se
-/// reparte a las dos salidas: si una se atrasa lo frena, por eso lleva búfer
-/// grande y se corrige con sus marcas de tiempo ([`AUDIO_SYNC`]).
-/// `gpu` = pantalla por Quick Sync sin pasar por la CPU (ver [`screen_graph_qsv`]).
-fn build_args(job: &Job, outputs: &[PathBuf], gpu: bool) -> Vec<String> {
+/// Cada fuente se graba en su propio ffmpeg y se unen al final ([`remux`]).
+///
+/// En un solo proceso, ffmpeg (7+) mantiene todas las salidas a la par: pausa la
+/// fuente que va >100 ms adelante hasta que la más atrasada la alcance. Con
+/// relojes y retrasos distintos eso daba tirones, y pantalla y audio perdidos.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    Screen,
+    Camera,
+    Audio,
+}
+
+/// Argumentos de ffmpeg para grabar una fuente en `output`; las de video sacan
+/// además su vista previa. `gpu` = pantalla por Quick Sync sin pasar por la CPU
+/// (ver [`screen_graph_qsv`]).
+fn build_args(job: &Job, part: Part, output: &Path, gpu: bool, clock: &Clock) -> Vec<String> {
     let (_, enc_args, pix) = ENCODERS.iter().find(|(n, _, _)| *n == job.encoder).unwrap_or(&ENCODERS[3]);
     let q = if job.quality == "alta" { "22" } else { "16" };
-    let limit: Vec<String> = job.duration.map(|d| vec!["-t".into(), d.to_string()]).unwrap_or_default();
-    let copy = job.camera_copy();
     let encode = |fps: &str| -> Vec<String> {
         let mut e = vec!["-c:v".to_string(), job.encoder.clone()];
         e.extend(enc_args.iter().map(|s| s.replace("{q}", q)));
@@ -479,71 +570,66 @@ fn build_args(job: &Job, outputs: &[PathBuf], gpu: bool) -> Vec<String> {
         e.extend(["-g".into(), gop.to_string()]);
         e
     };
+    let file: String = output.to_string_lossy().into();
+    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-copyts"].map(String::from).to_vec();
 
-    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y"].map(String::from).to_vec();
-    if let Some((name, mode)) = &job.camera {
-        // Si se copia, solo se decodifica para la vista previa: a 1/4 de resolución.
-        a.extend(camera::input_args(name, mode, copy));
-    }
-    let first_audio = job.camera.is_some() as usize;
-    for dev in &job.audio {
-        // Sin -rtbufsize, dshow usa ~3 MB y bota audio en cuanto ffmpeg se demora un poco.
-        a.extend(["-f", "dshow", "-rtbufsize", "64M", "-thread_queue_size", "4096", "-audio_buffer_size", "50", "-i"].map(String::from));
-        a.push(format!("audio={dev}"));
-    }
-
-    // (argumentos de salida del video, etiqueta de su vista previa, es la cámara)
-    let mut videos: Vec<(Vec<String>, &str, bool)> = vec![];
-    if let Some(m) = job.monitor {
-        let graph = if gpu {
-            screen_graph_qsv(m, job.fps)
-        } else {
-            format!("{},split=2[rs][qs];[rs]format={pix}[vs];[qs]{PREVIEW_SCALE}[ps]", screen_source(m, job.fps))
-        };
-        a.extend(["-filter_complex".into(), graph]);
-        let mut out = vec!["-map".to_string(), "[vs]".into()];
-        out.extend(encode(&job.fps.to_string()));
-        videos.push((out, "[ps]", false));
-    }
-    if let Some((_, mode)) = &job.camera {
-        let fps = clean_fps(&mode.fps);
-        let mut out;
-        if copy {
-            a.extend(["-filter_complex".into(), format!("[0:v]{PREVIEW_SCALE}[pc]")]);
-            out = vec!["-map".into(), "0:v".into(), "-c:v".into(), "copy".into()];
-        } else {
-            a.extend(["-filter_complex".into(), format!(
-                "[0:v]split=2[rc][qc];[rc]format={pix}[vc];[qc]{PREVIEW_SCALE}[pc]"
-            )]);
-            out = vec!["-map".into(), "[vc]".into()];
-            out.extend(encode(&fps));
-            // Las cámaras dan marcas de tiempo irregulares: FPS constante para editar sin tirones.
-            out.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), fps]);
-            out.extend(CAMERA_COLOR.map(String::from));
+    match part {
+        Part::Screen => {
+            let m = job.monitor.unwrap_or(0);
+            let graph = if gpu {
+                screen_graph_qsv(m, job.fps, clock)
+            } else {
+                format!(
+                    "{},{},split=2[rs][qs];[rs]format={pix}[vs];[qs]{PREVIEW_SCALE}[ps]",
+                    screen_source(m, job.fps),
+                    clock.screen_setpts(job.fps)
+                )
+            };
+            a.extend(["-filter_complex".into(), graph, "-map".into(), "[vs]".into()]);
+            a.extend(encode(&job.fps.to_string()));
+            a.push(file);
+            a.extend(preview_args("[ps]", true, false));
         }
-        videos.push((out, "[pc]", true));
-    }
-
-    let n = job.audio.len();
-    if n > 0 {
-        // Cada entrada se corrige por separado antes de mezclarla.
-        let fixed: String = (0..n).map(|i| format!("[{}:a]{AUDIO_SYNC}[s{i}];", first_audio + i)).collect();
-        let ins: String = (0..n).map(|i| format!("[s{i}]")).collect();
-        let mix = if n == 1 { format!("{fixed}{ins}anull") } else { format!("{fixed}{ins}amix=inputs={n}:normalize=0") };
-        let outs: String = (0..videos.len()).map(|k| format!("[a{k}]")).collect();
-        a.extend(["-filter_complex".into(), format!("{mix},asplit={}{outs}", videos.len())]);
-    }
-
-    for (k, ((out, _, _), file)) in videos.iter().zip(outputs).enumerate() {
-        a.extend(out.iter().cloned());
-        if n > 0 {
-            a.extend(["-map".into(), format!("[a{k}]"), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+        Part::Camera => {
+            let Some((name, mode)) = &job.camera else { return a };
+            let copy = job.camera_copy();
+            // Si se copia, solo se decodifica para la vista previa: a 1/4 de resolución.
+            a.extend(clock.arrival_offset());
+            a.extend(camera::input_args(name, mode, copy));
+            if copy {
+                a.extend(["-filter_complex".into(), format!("[0:v]{PREVIEW_SCALE}[pc]")]);
+                a.extend(["-map", "0:v", "-c:v", "copy"].map(String::from));
+            } else {
+                // Las cámaras dan marcas de tiempo irregulares: FPS constante para editar sin tirones.
+                let fps = clean_fps(&mode.fps);
+                a.extend(["-filter_complex".into(), format!(
+                    "[0:v]split=2[rc][qc];[rc]setpts='({})/TB',fps={fps},format={pix}[vc];[qc]{PREVIEW_SCALE}[pc]",
+                    steady_time(&fps)
+                )]);
+                a.extend(["-map".into(), "[vc]".into()]);
+                a.extend(encode(&fps));
+                a.extend(CAMERA_COLOR.map(String::from));
+            }
+            a.push(file);
+            a.extend(preview_args("[pc]", true, true));
         }
-        a.extend(limit.clone());
-        a.push(file.to_string_lossy().into());
-    }
-    for (_, label, cam) in &videos {
-        a.extend(preview_args(label, preview_file(true, *cam), &limit));
+        Part::Audio => {
+            for dev in &job.audio {
+                // Sin -rtbufsize, dshow usa ~3 MB y bota audio en cuanto ffmpeg se demora un poco.
+                a.extend(clock.input_offset());
+                a.extend(["-f", "dshow", "-rtbufsize", "64M", "-thread_queue_size", "4096", "-audio_buffer_size", "50", "-i"].map(String::from));
+                a.push(format!("audio={dev}"));
+            }
+            // Cada entrada se corrige por separado antes de mezclarla.
+            let n = job.audio.len();
+            let fixed: String = (0..n).map(|i| format!("[{i}:a]{AUDIO_SYNC}[s{i}];")).collect();
+            let ins: String = (0..n).map(|i| format!("[s{i}]")).collect();
+            let mix = if n == 1 { "anull".to_string() } else { format!("amix=inputs={n}:normalize=0") };
+            a.extend(["-filter_complex".into(), format!("{fixed}{ins}{mix}[a]")]);
+            // Sin comprimir: al final se corta con exactitud y se codifica una vez ([`encode_audio`]).
+            a.extend(["-map", "[a]", "-c:a", "pcm_s16le"].map(String::from));
+            a.push(file);
+        }
     }
     a
 }
@@ -650,14 +736,15 @@ pub fn stop() -> Result<State> {
     }
     let _ = fs::create_dir_all(app_dir());
     File::create(stop_flag()).map_err(|e| e.to_string())?;
-    wait_until_done(Duration::from_secs(120))
+    // Una grabación larga en 4K pesa muchos GB y tarda minutos en guardarse.
+    wait_until_done(Duration::from_secs(1800))
 }
 
 /// Graba `seconds` segundos y bloquea hasta tener el archivo.
 pub fn record(seconds: f64, mut opts: Options, worker_exe: &Path) -> Result<State> {
     opts.duration = Some(seconds);
     start(opts, worker_exe)?;
-    wait_until_done(Duration::from_secs_f64(seconds + 120.0))
+    wait_until_done(Duration::from_secs_f64(seconds + 1800.0))
 }
 
 /// Captura PNG a resolución completa. Devuelve la ruta.
@@ -694,6 +781,7 @@ pub fn preview_jpeg(path: &str, max_width: u32) -> Result<Vec<u8>> {
 
 /// Último cuadro de la vista previa de la pantalla (o de la cámara con
 /// `camera`): el de la grabación en curso o, si no se graba, el de [`PreviewStream`].
+/// Solo hay archivo cuando la app no está abierta (si no, va por UDP a la app).
 pub fn live_preview(camera: bool) -> Option<Vec<u8>> {
     fs::read(preview_file(status().status == "recording", camera)).ok()
 }
@@ -734,19 +822,83 @@ pub fn run_worker(job_json: &str) {
 
 const ABOVE_NORMAL_PRIORITY: u32 = 0x0000_8000; // ABOVE_NORMAL_PRIORITY_CLASS
 
-fn spawn_ffmpeg(ff: &Path, job: &Job, outputs: &[PathBuf], gpu: bool) -> Result<std::process::Child> {
-    use std::os::windows::io::AsRawHandle;
-    let log = File::create(log_file()).map_err(|e| e.to_string())?;
-    let child = hidden(ff)
-        .creation_flags(NO_WINDOW | ABOVE_NORMAL_PRIORITY)
-        .args(build_args(job, outputs, gpu))
-        .stdin(Stdio::piped())
-        .stdout(log.try_clone().map_err(|e| e.to_string())?)
-        .stderr(log)
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    full_speed(windows::Win32::Foundation::HANDLE(child.as_raw_handle()));
-    Ok(child)
+/// Un ffmpeg grabando una fuente. Si se suelta sin terminar, se cierra: un error
+/// a medio arranque no deja a otro ffmpeg grabando solo.
+struct Recorder {
+    part: Part,
+    child: std::process::Child,
+}
+
+impl Recorder {
+    fn spawn(ff: &Path, job: &Job, part: Part, output: &Path, gpu: bool, clock: &Clock) -> Result<Self> {
+        use std::os::windows::io::AsRawHandle;
+        let log = File::create(log_file(part)).map_err(|e| e.to_string())?;
+        let child = hidden(ff)
+            .creation_flags(NO_WINDOW | ABOVE_NORMAL_PRIORITY)
+            .args(build_args(job, part, output, gpu, clock))
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone().map_err(|e| e.to_string())?)
+            .stderr(log)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        full_speed(windows::Win32::Foundation::HANDLE(child.as_raw_handle()));
+        Ok(Self { part, child })
+    }
+
+    fn running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Cierre limpio: ffmpeg termina de escribir el archivo.
+    fn quit(&mut self) {
+        if let Some(stdin) = self.child.stdin.as_mut() {
+            let _ = stdin.write_all(b"q").and_then(|_| stdin.flush());
+        }
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(log_file(self.part)).unwrap_or_default()
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if self.running() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// La cámara solo la puede abrir un proceso: si la vista previa de la app aún
+/// la tiene, ffmpeg falla al instante. Y si venía de otro modo, algunas cámaras
+/// mandan cuadros corruptos al principio. En ambos casos se vuelve a abrir.
+fn open_camera(ff: &Path, job: &Job, output: &Path, clock: &Clock) -> Result<Recorder> {
+    let mut log = String::new();
+    for _ in 0..8 {
+        let mut cam = Recorder::spawn(ff, job, Part::Camera, output, false, clock)?;
+        sleep(Duration::from_millis(1200));
+        log = cam.log();
+        if cam.running() && !log.contains("No JPEG data") {
+            return Ok(cam);
+        }
+        drop(cam);
+        sleep(Duration::from_millis(500));
+    }
+    Err(format!("No se pudo abrir la cámara: {}", log.trim()))
+}
+
+/// Pantalla por GPU con Quick Sync; si ffmpeg no logra armarla (driver, monitor
+/// en otra GPU...), se cae al instante y se vuelve a la ruta por CPU.
+fn open_screen(ff: &Path, job: &Job, output: &Path, clock: &Clock) -> Result<Recorder> {
+    if job.encoder == "h264_qsv" {
+        let mut screen = Recorder::spawn(ff, job, Part::Screen, output, true, clock)?;
+        sleep(Duration::from_millis(1200));
+        if screen.running() {
+            return Ok(screen);
+        }
+    }
+    Recorder::spawn(ff, job, Part::Screen, output, false, clock)
 }
 
 /// Saca a ffmpeg del «modo de eficiencia» (EcoQoS) de Windows 11. Como no tiene
@@ -772,6 +924,27 @@ fn full_speed(process: windows::Win32::Foundation::HANDLE) {
             std::mem::size_of_val(&state) as u32,
         );
     }
+}
+
+/// Abre todas las fuentes: los videos (en el orden en que abren) y el audio.
+fn open_all(ff: &Path, job: &Job, outputs: &[PathBuf], audio_file: &Path, clock: &Clock) -> Result<(Vec<Recorder>, Option<Recorder>)> {
+    let mut audio = match job.audio.is_empty() {
+        true => None,
+        false => Some(Recorder::spawn(ff, job, Part::Audio, audio_file, false, clock)?),
+    };
+    let mut videos = vec![];
+    if job.camera.is_some() {
+        videos.push(open_camera(ff, job, &outputs[outputs.len() - 1], clock)?);
+    }
+    if job.monitor.is_some() {
+        videos.push(open_screen(ff, job, &outputs[0], clock)?);
+    }
+    if let Some(a) = audio.as_mut() {
+        if !a.running() {
+            return Err(format!("No se pudo grabar el audio: {}", a.log().trim()));
+        }
+    }
+    Ok((videos, audio))
 }
 
 fn worker(job: &Job) -> Result<()> {
@@ -803,37 +976,18 @@ fn worker(job: &Job) -> Result<()> {
         .collect();
     let mp4s: Vec<PathBuf> = finals_planned.iter().map(|(p, _)| p.clone()).collect();
 
-    // La cámara solo la puede abrir un proceso: si la vista previa de la app aún
-    // la tiene, ffmpeg falla al instante. Y si venía de otro modo, algunas cámaras
-    // mandan cuadros corruptos al principio. En ambos casos se vuelve a abrir.
-    // Pantalla por GPU con Quick Sync; si ffmpeg no logra armarla (driver,
-    // monitor en otra GPU...), se cae al instante y se vuelve a la ruta por CPU.
-    let mut gpu = job.monitor.is_some() && job.encoder == "h264_qsv";
-    let mut child = spawn_ffmpeg(&ff, job, &outputs, gpu)?;
-    if job.camera.is_some() || gpu {
-        for _ in 0..8 {
-            sleep(Duration::from_millis(1200));
-            let running = child.try_wait().map_err(|e| e.to_string())?.is_none();
-            let log = fs::read_to_string(log_file()).unwrap_or_default();
-            let corrupt = log.contains("No JPEG data");
-            if running && !corrupt {
-                break;
-            }
-            if running {
-                let _ = child.kill();
-                let _ = child.wait();
-            } else if gpu {
-                // Sin cámara, cualquier caída al inicio es de la ruta GPU; con cámara
-                // puede ser que la vista previa aún la tenga abierta: solo si el error es de la GPU.
-                let l = log.to_lowercase();
-                if job.camera.is_none() || ["qsv", "hwmap", "d3d11", "hwdownload"].iter().any(|k| l.contains(k)) {
-                    gpu = false;
-                }
-            }
-            sleep(Duration::from_millis(500));
-            child = spawn_ffmpeg(&ff, job, &outputs, gpu)?;
-        }
+    // Todas las fuentes comparten el reloj. La pantalla abre al final: su primer
+    // cuadro es el inicio de los archivos, y para entonces ya hay cámara y audio.
+    let clock = Clock::now();
+    let audio_file = dir.join(format!("{}_audio.mka", job.name));
+    let opened = open_all(&ff, job, &outputs, &audio_file, &clock);
+    if opened.is_err() {
+        // No se alcanzó a grabar nada útil: que no queden archivos a medias.
+        outputs.iter().chain([&audio_file]).for_each(|p| {
+            let _ = fs::remove_file(p);
+        });
     }
+    let (mut videos, mut audio) = opened?;
 
     let started = now();
     let mut state = State {
@@ -859,42 +1013,73 @@ fn worker(job: &Job) -> Result<()> {
     write_json(&state_file(), &state);
     let border = job.monitor.map(overlay::Overlay::show);
 
+    // Con duración, se graba de más (ffmpeg tarda en abrir las fuentes) y el
+    // sobrante se recorta al final.
+    let began = Instant::now();
+    let limit = job.duration.map(|d| Duration::from_secs_f64(d.max(0.0) + 3.0));
     let mut stop_sent: Option<Instant> = None;
-    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
-        if stop_sent.is_none() && stop_flag().exists() {
+    let mut audio_lost = false;
+    loop {
+        let alive = videos.iter_mut().map(Recorder::running).filter(|&r| r).count();
+        let audio_alive = audio.as_mut().is_some_and(Recorder::running);
+        if alive == 0 && !audio_alive {
+            break;
+        }
+        // Si se desconecta el micrófono, el video sigue; si se cae un video, se cierra todo.
+        audio_lost |= stop_sent.is_none() && audio.is_some() && !audio_alive;
+        let ended = alive < videos.len() || stop_flag().exists() || limit.is_some_and(|l| began.elapsed() >= l);
+        if stop_sent.is_none() && ended {
             let _ = fs::remove_file(stop_flag());
             state.status = "finishing".into();
             write_json(&state_file(), &state);
-            if let Some(stdin) = child.stdin.as_mut() {
-                let _ = stdin.write_all(b"q").and_then(|_| stdin.flush()); // cierre limpio
-            }
+            videos.iter_mut().chain(audio.as_mut()).for_each(Recorder::quit);
             stop_sent = Some(Instant::now());
         }
         if stop_sent.is_some_and(|t| t.elapsed() > Duration::from_secs(15)) {
-            let _ = child.kill();
+            videos.iter_mut().chain(audio.as_mut()).for_each(|r| {
+                let _ = r.child.kill();
+            });
         }
         sleep(Duration::from_millis(200));
     }
     drop(border);
     let _ = fs::remove_file(preview_file(true, false));
     let _ = fs::remove_file(preview_file(true, true));
-    let elapsed = round1(now() - started);
+    let elapsed = round1(job.duration.unwrap_or(now() - started));
 
+    // Lo que se alcanzó a grabar no se borra: queda en la carpeta aunque falte algo.
     if !outputs.iter().all(|p| fs::metadata(p).is_ok_and(|m| m.len() > 0)) {
-        outputs.iter().for_each(|p| {
-            let _ = fs::remove_file(p);
-        });
-        let log = fs::read_to_string(log_file()).unwrap_or_default();
-        return Err(format!("ffmpeg falló: {}", log.trim()));
+        let logs: Vec<String> = videos.iter().map(|v| v.log().trim().to_string()).collect();
+        return Err(format!("ffmpeg falló: {}", logs.join(" ").trim()));
     }
+    let audio_file = Some(audio_file).filter(|p| fs::metadata(p).is_ok_and(|m| m.len() > 0));
 
     state.status = "finishing".into();
     write_json(&state_file(), &state);
-    let finals: Vec<PathBuf> =
-        outputs.iter().zip(&finals_planned).map(|(mkv, (dest, cfr))| remux(&ff, mkv, dest, cfr.as_deref())).collect();
+    // Los dos archivos empiezan en el mismo instante: el primer cuadro de la
+    // pantalla (la última en abrir) o, sin ella, el primero de la cámara.
+    let start = first_video_pts(&ff, &outputs[0]);
+    // Si el audio falla, el video se guarda igual y el audio queda suelto.
+    let (cut_audio, audio_error) = match audio_file.as_ref().map(|a| encode_audio(&ff, a, start, job.duration)).transpose() {
+        Ok(a) => (a, None),
+        Err(e) => (None, Some(e)),
+    };
+    let finals: Vec<PathBuf> = outputs
+        .iter()
+        .zip(&finals_planned)
+        .map(|(mkv, (dest, cfr))| remux(&ff, mkv, cut_audio.as_deref(), dest, cfr.as_deref(), start, job.duration))
+        .collect();
+    // El audio suelto solo sobra si quedó dentro de todos los archivos finales.
+    if let Some(a) = &cut_audio {
+        let _ = fs::remove_file(a);
+    }
+    if let Some(a) = audio_file.filter(|_| cut_audio.is_some() && finals.iter().zip(&mp4s).all(|(f, planned)| f == planned)) {
+        let _ = fs::remove_file(a);
+    }
 
     let main = &finals[0];
-    let mut done = State::idle(Some(main.to_string_lossy().into()), None);
+    let lost = audio_lost.then(|| "El micrófono se desconectó: la grabación se guardó, pero el audio está cortado".to_string());
+    let mut done = State::idle(Some(main.to_string_lossy().into()), audio_error.or(lost));
     if job.camera.is_some() && finals.len() > 1 {
         done.last_camera_file = finals.last().map(|p| p.to_string_lossy().into());
     }
@@ -904,27 +1089,100 @@ fn worker(job: &Job) -> Result<()> {
     Ok(())
 }
 
-/// Marcas de tiempo de la cámara alineadas a la rejilla de `fps`: cada cuadro va
-/// al casillero más cercano a su hora real (quita el temblor de la cámara) y
-/// nunca antes que el anterior. Si se pierden cuadros queda el hueco, así la
-/// imagen no se adelanta al audio como pasaba con `N/fps` fijo.
-fn camera_setts(fps: &str) -> String {
-    // Las comas van escapadas: -bsf separa filtros con comas.
-    format!("setts=ts=max(round((PTS-STARTPTS)*TB*{fps})/(TB*{fps})\\,if(eq(N\\,0)\\,0\\,PREV_OUTPTS+1/(TB*{fps})))")
+/// Hora de llegada de cada cuadro sin su temblor, en segundos (expresión de
+/// ffmpeg, para `setts` o `setpts`). Avanza al ritmo medido de la cámara (`ld(1)`)
+/// y se acerca de a poco a la hora real (`ld(0)`): un atasco pasajero no se nota,
+/// pero ni la deriva ni los cuadros perdidos se acumulan. Si se aparta >0,5 s, salta.
+fn steady_time(fps: &str) -> String {
+    format!(
+        "if(eq(N,0),st(1,1/{fps});st(2,PTS*TB);st(0,PTS*TB),\
+         st(1,ld(1)+0.02*(min(PTS*TB-ld(2),0.2)-ld(1)));st(2,PTS*TB);st(0,ld(0)+ld(1));\
+         st(0,if(gt(abs(ld(2)-ld(0)),0.5),ld(2),ld(0)+0.05*(ld(2)-ld(0)))))"
+    )
 }
 
-/// MKV → MP4/MOV sin recodificar. Con `cfr_fps`, alinea las marcas de tiempo de
-/// la cámara (ver [`camera_setts`]). Si falla, el MKV sigue siendo válido.
-fn remux(ff: &Path, mkv: &Path, dest: &Path, cfr_fps: Option<&str>) -> PathBuf {
+/// Marcas de tiempo de la cámara alineadas a la rejilla de `fps`: cada cuadro va
+/// al casillero más cercano a su hora ([`steady_time`]) y nunca antes que el
+/// anterior. Si se pierden cuadros queda el hueco, así la imagen no se adelanta.
+fn camera_setts(fps: &str) -> String {
+    let ts = format!("max(round(({})*{fps})/(TB*{fps}),if(eq(N,0),0,PREV_OUTPTS+1/(TB*{fps})))", steady_time(fps));
+    // Las comas van escapadas: -bsf separa filtros con comas.
+    format!("setts=ts={}", ts.replace(',', r"\,").replace(';', r"\;"))
+}
+
+/// Marca de tiempo (s) del primer cuadro de video, en el reloj común de la grabación.
+fn first_video_pts(ff: &Path, mkv: &Path) -> Option<f64> {
+    let out = hidden(ff)
+        .args(["-hide_banner", "-loglevel", "error", "-copyts", "-i"])
+        .arg(mkv)
+        .args(["-map", "0:v", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "-"])
+        .output()
+        .ok()?;
+    parse_first_pts(&String::from_utf8_lossy(&out.stdout))
+}
+
+// "#tb 0: 1/1000" ... "0,  dts,  pts,  duración,  tamaño, crc"
+fn parse_first_pts(framecrc: &str) -> Option<f64> {
+    let (num, den) = framecrc.lines().find_map(|l| l.strip_prefix("#tb 0:"))?.trim().split_once('/')?;
+    let pts: f64 = framecrc.lines().find(|l| !l.starts_with('#'))?.split(',').nth(2)?.trim().parse().ok()?;
+    Some(pts * num.parse::<f64>().ok()? / den.parse::<f64>().ok()?)
+}
+
+/// Audio final (AAC) cortado justo en `start`. Se decodifica para cortar: copiando
+/// AAC queda hasta ~1 s anterior al corte, oculto con una lista de edición que
+/// algunos editores ignoran, y la voz saldría corrida.
+fn encode_audio(ff: &Path, mka: &Path, start: Option<f64>, duration: Option<f64>) -> Result<PathBuf> {
+    let dest = mka.with_extension("m4a");
     let mut cmd = hidden(ff);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(mkv).args(["-c", "copy"]);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    if let Some(t) = start {
+        cmd.args(["-seek_timestamp", "1", "-ss", &format!("{t:.3}")]);
+    }
+    cmd.arg("-i").arg(mka).args(["-c:a", "aac", "-b:a", "192k"]);
+    if let Some(d) = duration {
+        cmd.args(["-t", &d.to_string()]);
+    }
+    let ok = cmd.arg(&dest).status().is_ok_and(|s| s.success());
+    ok.then_some(dest).ok_or_else(|| format!("No se pudo procesar el audio; quedó sin unir en {}", mka.display()))
+}
+
+/// Une video (MKV) y audio ya cortado ([`encode_audio`]) en un MP4/MOV sin recodificar. Con `cfr_fps`, alinea las marcas de tiempo de
+/// la cámara (ver [`camera_setts`]). Si falla, el MKV sigue siendo válido.
+/// `start` (reloj común de la grabación) pasa a ser el cero del archivo final.
+fn remux(
+    ff: &Path,
+    mkv: &Path,
+    audio: Option<&Path>,
+    dest: &Path,
+    cfr_fps: Option<&str>,
+    start: Option<f64>,
+    duration: Option<f64>,
+) -> PathBuf {
+    let mut cmd = hidden(ff);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    if let Some(t) = start {
+        cmd.args(["-seek_timestamp", "1", "-ss", &format!("{t:.3}")]);
+    }
+    cmd.arg("-i").arg(mkv);
+    if let Some(a) = audio {
+        cmd.arg("-i").arg(a);
+    }
+    cmd.args(["-map", "0:v"]);
+    if audio.is_some() {
+        cmd.args(["-map", "1:a"]);
+    }
+    cmd.args(["-c", "copy"]);
+    if let Some(d) = duration {
+        cmd.args(["-t", &d.to_string()]);
+    }
     let mut flags = "+faststart";
     if let Some(fps) = cfr_fps {
         cmd.args(["-bsf:v", &camera_setts(fps)]);
         // Sin esto el MOV dice primarios y gamma «unknown» y cada editor o
         // reproductor adivina distinto: colores y contraste distintos a los de la cámara.
         cmd.args(CAMERA_COLOR).args(["-color_range", "pc"]);
-        flags = "+faststart+write_colr";
+        // Sin faststart: reescribiría entero un archivo de varios GB al guardar.
+        flags = "+write_colr";
     }
     let ok = cmd.args(["-movflags", flags]).arg(dest).status().is_ok_and(|s| s.success());
     if ok {
@@ -932,5 +1190,17 @@ fn remux(ff: &Path, mkv: &Path, dest: &Path, cfr_fps: Option<&str>) -> PathBuf {
         dest.to_path_buf()
     } else {
         mkv.to_path_buf()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_first_pts() {
+        let out = "#software: Lavf\n#tb 0: 1/1000\n#media_type 0: video\n0,       2149,       2149,       33,   300000, 0xabc\n";
+        assert_eq!(parse_first_pts(out), Some(2.149));
+        assert_eq!(parse_first_pts(""), None);
     }
 }

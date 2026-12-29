@@ -4,8 +4,9 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
-use tauri::ipc::Response;
 use tauri::{AppHandle, Manager};
+
+mod stream;
 
 type Res<T> = Result<T, String>;
 
@@ -108,11 +109,14 @@ async fn screenshot() -> Res<String> {
     blocking(|| core::screenshot(None)).await
 }
 
-/// Cuadro actual de la vista previa de la pantalla o de la cámara (JPEG); vacío si todavía no hay.
+/// URL base del stream MJPEG de la vista previa (ver [`stream`]); se le agrega
+/// `/screen` o `/camera`.
 #[tauri::command]
-fn live_preview(camera: bool) -> Response {
-    Response::new(core::live_preview(camera).unwrap_or_default())
+fn preview_url(url: tauri::State<PreviewUrl>) -> Res<String> {
+    url.0.clone().ok_or_else(|| "No se pudo iniciar la vista previa".into())
 }
+
+struct PreviewUrl(Option<String>);
 
 #[tauri::command]
 fn recordings(limit: usize) -> Vec<Recording> {
@@ -140,13 +144,20 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
+            // Antes de la vista previa: ffmpeg necesita saber a qué puertos mandarla.
+            app.manage(PreviewUrl(stream::start().ok()));
             std::thread::spawn(move || keep_preview(handle));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            status, get_config, set_config, monitors, devices, cameras, start, stop, screenshot, live_preview, recordings,
+            status, get_config, set_config, monitors, devices, cameras, start, stop, screenshot, preview_url, recordings,
             open_file, reveal, open_folder
         ])
-        .run(tauri::generate_context!())
-        .expect("error al iniciar Grabador");
+        .build(tauri::generate_context!())
+        .expect("error al iniciar Grabador")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                stream::stop();
+            }
+        });
 }

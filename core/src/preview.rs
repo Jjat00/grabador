@@ -33,8 +33,8 @@ impl PreviewTarget {
 
 pub struct PreviewStream {
     target: PreviewTarget,
-    child: Child,
-    job: Option<HANDLE>,
+    /// Un ffmpeg por fuente: en el mismo proceso, ffmpeg frena a la que va adelante.
+    children: Vec<(Child, Option<HANDLE>)>,
 }
 
 // El HANDLE del job solo se usa para cerrarlo al soltar el stream.
@@ -42,27 +42,34 @@ unsafe impl Send for PreviewStream {}
 
 impl PreviewStream {
     pub fn start(target: PreviewTarget) -> Result<Self> {
-        let mut args: Vec<String> = vec![];
+        let mut jobs: Vec<Vec<String>> = vec![];
         if let Some(name) = &target.camera {
             // Mismo modo que la grabación (cambiar de modo corrompe cuadros), decodificado a 1/4.
-            args.extend(camera::input_args(name, &camera::best_mode(name)?, true));
+            let mut args = camera::input_args(name, &camera::best_mode(name)?, true);
             args.extend(["-filter_complex".into(), format!("[0:v]{PREVIEW_SCALE}[pc]")]);
-            args.extend(preview_args("[pc]", preview_file(false, true), &[]));
+            args.extend(preview_args("[pc]", false, true));
+            jobs.push(args);
         }
         if let Some(m) = target.monitor {
-            args.extend(["-filter_complex".into(), format!("{},{PREVIEW_SCALE}[ps]", screen_source(m, PREVIEW_FPS))]);
-            args.extend(preview_args("[ps]", preview_file(false, false), &[]));
+            let mut args = vec!["-filter_complex".into(), format!("{},{PREVIEW_SCALE}[ps]", screen_source(m, PREVIEW_FPS))];
+            args.extend(preview_args("[ps]", false, false));
+            jobs.push(args);
         }
-        let child = hidden(&ffmpeg()?)
-            .args(["-hide_banner", "-loglevel", "error", "-y"])
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let job = unsafe { kill_on_close(&child) };
-        Ok(Self { target, child, job })
+        let ff = ffmpeg()?;
+        let mut stream = Self { target, children: vec![] }; // si uno falla, Drop cierra los demás
+        for args in jobs {
+            let child = hidden(&ff)
+                .args(["-hide_banner", "-loglevel", "error", "-y"])
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            let job = unsafe { kill_on_close(&child) };
+            stream.children.push((child, job));
+        }
+        Ok(stream)
     }
 
     pub fn target(&self) -> &PreviewTarget {
@@ -70,17 +77,19 @@ impl PreviewStream {
     }
 
     pub fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        self.children.iter_mut().all(|(c, _)| matches!(c.try_wait(), Ok(None)))
     }
 }
 
 impl Drop for PreviewStream {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if let Some(job) = self.job.take() {
-            unsafe {
-                let _ = CloseHandle(job);
+        for (child, job) in &mut self.children {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(job) = job.take() {
+                unsafe {
+                    let _ = CloseHandle(job);
+                }
             }
         }
         let _ = fs::remove_file(preview_file(false, false));
