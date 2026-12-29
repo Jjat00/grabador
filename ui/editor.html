@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Grabador · Editor</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="editor/editor.css">
+</head>
+<body>
+  <header class="titlebar" data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region><span class="logo"><span></span></span>editor</div>
+    <select id="projects" title="Proyectos (se guardan solos)"></select>
+    <span class="grow" data-tauri-drag-region></span>
+    <button id="undo" class="icon" title="Deshacer (Ctrl+Z)"><svg viewBox="0 0 16 16"><path d="M5.5 3L2.5 6l3 3M3 6h6.5a3.5 3.5 0 010 7H6"/></svg></button>
+    <button id="redo" class="icon" title="Rehacer (Ctrl+Y)"><svg viewBox="0 0 16 16"><path d="M10.5 3l3 3-3 3M13 6H6.5a3.5 3.5 0 000 7H10"/></svg></button>
+    <button id="export" class="cta">Exportar</button>
+    <div class="win">
+      <button id="min" class="icon" title="Minimizar"><svg viewBox="0 0 16 16"><path d="M3.5 8h9"/></svg></button>
+      <button id="max" class="icon" title="Maximizar"><svg viewBox="0 0 16 16"><path d="M4 4h8v8H4z"/></svg></button>
+      <button id="close" class="icon close" title="Cerrar"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+  </header>
+
+  <div id="stage">
+    <canvas id="view"></canvas>
+    <div id="empty">Arrastra aquí videos, música o imágenes</div>
+    <div id="loading" class="hidden"></div>
+    <div id="toast" class="hidden" role="status"></div>
+  </div>
+  <aside id="inspector"></aside>
+
+  <nav id="tools">
+    <button id="add" title="Agregar video, música o imagen en el cursor"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>Agregar</button>
+    <button id="text" title="Texto en el cursor (T)"><svg viewBox="0 0 16 16"><path d="M3.5 4h9M8 4v9"/></svg>Texto</button>
+    <i></i>
+    <button id="split" title="Cortar en el cursor (S)"><svg viewBox="0 0 16 16"><path d="M8 2v12M5.5 5H2.5v6h3M10.5 5h3v6h-3"/></svg>Cortar</button>
+    <button id="remove" title="Borrar y cerrar el hueco (Supr)"><svg viewBox="0 0 16 16"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.5 9h6l.5-9"/></svg>Borrar</button>
+    <button id="silences" title="Busca y quita las pausas sin voz"><svg viewBox="0 0 16 16"><path d="M2 8h2M12 8h2M6 5v6M8 3v10M10 6v4"/></svg>Silencios</button>
+    <span class="grow"></span>
+    <button id="first" class="icon" title="Ir al inicio (Inicio)"><svg viewBox="0 0 16 16"><path d="M4 3.5v9M12 4L6.5 8l5.5 4z"/></svg></button>
+    <button id="play" class="icon" title="Reproducir (Espacio)"><svg viewBox="0 0 16 16"><path class="go" d="M5 3.5L12.5 8 5 12.5z"/><path class="stop" d="M5.5 4v8M10.5 4v8"/></svg></button>
+    <output id="time">00:00:00</output>
+    <span class="grow"></span>
+    <button id="zoomOut" class="icon" title="Alejar (−)"><svg viewBox="0 0 16 16"><path d="M4 8h8"/></svg></button>
+    <button id="zoomIn" class="icon" title="Acercar (+)"><svg viewBox="0 0 16 16"><path d="M8 4v8M4 8h8"/></svg></button>
+    <button id="fit" title="Ver todo">Todo</button>
+  </nav>
+  <div id="tracks"><canvas id="timeline"></canvas></div>
+
+  <dialog id="dialog">
+    <div data-step="options">
+      <h2>Exportar</h2>
+      <label><span class="label">Tamaño</span><select id="size"><option value="720">720p</option><option value="1080" selected>1080p</option><option value="1440">1440p</option><option value="2160">4K</option></select></label>
+      <label><span class="label">Calidad</span><select id="quality"><option value="maxima">Máxima</option><option value="alta" selected>Alta</option><option value="ligera">Ligera (archivo pequeño)</option></select></label>
+      <label class="check"><input id="loudness" type="checkbox" checked>Nivelar el volumen para redes (−14 LUFS)</label>
+      <div class="row"><button id="dismiss" class="ghost">Cancelar</button><button id="exportGo" class="ghost strong">Guardar como…</button></div>
+    </div>
+    <div data-step="progress">
+      <h2>Exportando <output id="percent"></output></h2>
+      <progress id="bar" max="1"></progress>
+      <div class="row"><button id="exportCancel" class="ghost">Cancelar</button></div>
+    </div>
+    <div data-step="done">
+      <h2>✓ Video listo</h2>
+      <p id="output"></p>
+      <div class="row"><button id="done" class="ghost">Cerrar</button><button id="showExported" class="ghost">Carpeta</button><button id="playExported" class="ghost strong">Reproducir</button></div>
+    </div>
+  </dialog>
+  <script type="module" src="editor/main.js"></script>
+</body>
+</html>
