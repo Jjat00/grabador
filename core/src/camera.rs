@@ -6,6 +6,7 @@
 
 use crate::{ffmpeg, hidden, Result};
 use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct CameraMode {
@@ -104,14 +105,26 @@ pub fn best_mode(name: &str) -> Result<CameraMode> {
         .ok_or_else(|| format!("No se pudieron leer los modos de la cámara «{name}»"))
 }
 
-/// Todas las cámaras con su mejor modo (se sondean en paralelo).
+/// Todas las cámaras con su mejor modo (se sondean en paralelo). La ventana pregunta
+/// cada pocos segundos: los modos solo se leen al conectar la cámara, porque son un
+/// ffmpeg por cámara y le quitaban CPU a la vista previa y a la grabación.
 pub fn cameras() -> Result<Vec<Camera>> {
+    static KNOWN: Mutex<Vec<Camera>> = Mutex::new(vec![]);
     let names = camera_names()?;
+    let known: Vec<Camera> = KNOWN.lock().map(|k| k.clone()).unwrap_or_default();
+    let best = |name: &str| known.iter().find(|c| c.name == name).and_then(|c| c.best.clone());
     let handles: Vec<_> = names
         .into_iter()
-        .map(|name| std::thread::spawn(move || Camera { best: best_mode(&name).ok(), name }))
+        .map(|name| {
+            let best = best(&name);
+            std::thread::spawn(move || Camera { best: best.or_else(|| best_mode(&name).ok()), name })
+        })
         .collect();
-    Ok(handles.into_iter().filter_map(|h| h.join().ok()).collect())
+    let cameras: Vec<Camera> = handles.into_iter().filter_map(|h| h.join().ok()).collect();
+    if let Ok(mut k) = KNOWN.lock() {
+        k.clone_from(&cameras);
+    }
+    Ok(cameras)
 }
 
 /// Cámara pedida (o la primera si `wanted` está vacío), validada contra las conectadas.
@@ -145,9 +158,31 @@ pub(crate) fn input_args(name: &str, mode: &CameraMode, preview: bool) -> Vec<St
     a
 }
 
+/// Como [`input_args`], para ver la cámara en vivo: si el equipo no alcanza, se
+/// saltan cuadros en vez de hacer cola (con la cola de grabar, la imagen se iba
+/// quedando segundos atrás).
+pub(crate) fn live_args(name: &str, mode: &CameraMode) -> Vec<String> {
+    let mut a = input_args(name, mode, true);
+    // Unos 8 cuadros 4K de la Osmo; sin comprimir, 4 cuadros.
+    let buffer = if mode.compressed() { 4 << 20 } else { mode.pixels() * 8 };
+    for (option, value) in [("-rtbufsize", buffer.to_string()), ("-thread_queue_size", "1".into())] {
+        if let Some(i) = a.iter().position(|x| x == option) {
+            a[i + 1] = value;
+        }
+    }
+    a
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_view_does_not_queue() {
+        let mode = CameraMode { width: 3840, height: 2160, fps: "30".into(), format: "mjpeg".into() };
+        let a = live_args("x", &mode).join(" ");
+        assert!(a.contains("-rtbufsize 4194304 ") && a.contains("-thread_queue_size 1 "), "{a}");
+    }
 
     #[test]
     fn parses_dshow_lines() {

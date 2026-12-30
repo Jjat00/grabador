@@ -1,7 +1,7 @@
 //! Vista previa en vivo mientras no se graba: un ffmpeg ligero (30 fps, hasta 1280 px)
 //! atado a la app con un Job object, así muere aunque la app se cierre de golpe.
 
-use crate::{camera, ffmpeg, hidden, preview_args, preview_file, screen_source, Result, CAMERA_PREVIEW_SCALE, PREVIEW_FPS, PREVIEW_SCALE};
+use crate::{camera, ffmpeg, full_speed, hidden, preview_args, preview_file, screen_source, Result, CAMERA_PREVIEW_SCALE, PREVIEW_FPS, PREVIEW_SCALE};
 use std::fs;
 use std::os::windows::io::AsRawHandle;
 use std::process::{Child, Stdio};
@@ -42,7 +42,7 @@ impl PreviewStream {
         let mut jobs: Vec<Vec<String>> = vec![];
         if let Some(name) = &target.camera {
             // Mismo modo que la grabación (cambiar de modo corrompe cuadros), decodificado a menor resolución.
-            let mut args = camera::input_args(name, &camera::best_mode(name)?, true);
+            let mut args = camera::live_args(name, &camera::best_mode(name)?);
             args.extend(["-filter_complex".into(), format!("[0:v]{CAMERA_PREVIEW_SCALE}[pc]")]);
             args.extend(preview_args("[pc]", false, true));
             jobs.push(args);
@@ -63,6 +63,8 @@ impl PreviewStream {
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| e.to_string())?;
+            // Sin esto Windows la manda a los núcleos lentos y no alcanza a ir en vivo.
+            full_speed(HANDLE(child.as_raw_handle()));
             let job = KillOnClose::new(&child);
             stream.children.push((child, job));
         }
