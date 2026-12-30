@@ -90,7 +90,10 @@ pub fn crop_jpeg(jpeg: &[u8]) -> Option<Cropped> {
                 }
                 // El brillo medio va como diferencia con el bloque anterior, y al
                 // quitar bloques cambia: la tabla estándar tiene todos los valores.
-                for id in 0..4u8 {
+                // Solo las que se usan: un JPEG base admite 0 y 1, y con una 2 o 3 de
+                // más Windows no reproduce el video (ffmpeg sí).
+                let used = |id: &u8| components.iter().any(|c| c.dc == *id as usize);
+                for id in (0..4u8).filter(used) {
                     out.extend([0xff, 0xc4, 0, 31, id]);
                     out.extend(DC_COUNTS);
                     out.extend(0..12u8);
@@ -445,7 +448,23 @@ mod tests {
             let c = crop_jpeg(&source).expect("tiene barras");
             assert_eq!((c.width, c.height, c.blank), (608, 1080, false));
             assert!(pixels(&c.jpeg, "null") == pixels(&source, "crop=608:1080:656:0"), "{pix}");
+            assert!(tables(&c.jpeg).iter().all(|id| id & 15 < 2), "{pix}: Windows no lo reproduce");
         }
+    }
+
+    /// Números de las tablas de Huffman (tipo << 4 | número) de la cabecera.
+    fn tables(jpeg: &[u8]) -> Vec<u8> {
+        let (mut i, mut ids) = (2, vec![]);
+        while jpeg[i + 1] != 0xda {
+            let end = i + 2 + u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]) as usize;
+            let mut b = if jpeg[i + 1] == 0xc4 { &jpeg[i + 4..end] } else { &[] };
+            while b.len() > 16 {
+                ids.push(b[0]);
+                b = &b[17 + b[1..17].iter().map(|&n| n as usize).sum::<usize>()..];
+            }
+            i = end;
+        }
+        ids
     }
 
     #[test]
