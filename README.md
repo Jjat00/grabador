@@ -15,7 +15,7 @@ Grabador de pantalla y cámara para Windows en alta resolución: app de escritor
   - Si la cámara entrega MJPEG (la Osmo: 3840×2160 a 30 fps) se guarda **tal cual, sin recodificar**, en `.mov`, con los cuadros alineados a 30 fps según la hora a la que llegan, no según las marcas de la cámara (la Osmo manda ~29,97 fps marcados como 30 y la imagen se iba corriendo respecto a la voz) y el color marcado (BT.709): calidad original y casi sin costo, así la pantalla sigue a 60 fps aunque se graben las dos. Pesa ~650 MB/min en 4K.
   - Solo cámara con calidad «Ligera» la recodifica a H.264 (`.mp4`).
   - **En vertical**: la Osmo girada sigue mandando un cuadro horizontal, con la imagen 9:16 al centro y barras negras. La vista previa las quita y, al guardar, el archivo queda solo vertical (1216×2160) **sin recodificar**: se reescriben los bloques JPEG del centro, con los píxeles idénticos. En «Ligera» se recodifica solo esa franja, porque Windows no abre un H.264 con ese recorte anotado. Si giras la cámara a mitad de la grabación, se guarda el cuadro completo.
-  - Con la DJI Osmo se compensa lo que tarda en mandar la imagen (0,13 s) y la voz (0,36 s) por USB.
+  - Con la DJI Osmo se compensa lo que tarda en mandar la imagen (0,13 s) y la voz (0,56 s) por USB.
 - Botón de maximizar (o doble clic en la vista previa; Esc para volver): vista previa grande. Con «Ambas», un clic en la miniatura intercambia pantalla y cámara en la vista.
 - Audio del sistema y micrófono, mezclados.
 - **Editor de video** incluido: botón «Editar» junto a la última grabación.

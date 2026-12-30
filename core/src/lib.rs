@@ -548,13 +548,13 @@ impl Clock {
 
 /// Lo que tarda un dispositivo en entregar lo que capta (s): se resta para que la
 /// pantalla, la imagen y la voz coincidan. Medido en la DJI Osmo Pocket por USB:
-/// la imagen, con destellos en la pantalla; la voz sale 0,23 s después que la
-/// imagen (labios contra voz en dos grabaciones largas; en los videos grabados en
-/// la propia cámara el mismo método da ~0). Los demás dispositivos no se conocen.
+/// la imagen, con destellos en la pantalla; la voz sale 0,43 s después que la
+/// imagen (con palmadas y con pitidos y destellos, en una docena de aperturas; dos
+/// días antes, con los labios, había dado 0,23). Los demás dispositivos no se conocen.
 fn latency(device: &str, audio: bool) -> f64 {
     match (device.to_lowercase().contains("osmo"), audio) {
         (true, false) => 0.13,
-        (true, true) => 0.13 + 0.23,
+        (true, true) => 0.13 + 0.43,
         _ => 0.0,
     }
 }
@@ -660,7 +660,7 @@ fn build_args(job: &Job, part: Part, output: &Path, gpu: bool, clock: &Clock) ->
                 // Las cámaras dan marcas de tiempo irregulares: FPS constante para editar sin tirones.
                 let fps = clean_fps(&mode.fps);
                 a.extend(["-filter_complex".into(), format!(
-                    "[0:v]split=2[rc][qc];[rc]setpts='({})/TB',fps={fps},format={pix}[vc];[qc]{CAMERA_PREVIEW_SCALE}[pc]",
+                    "[0:v]split=2[rc][qc];[rc]select='gte(n,{WARM_UP_FRAMES})',setpts='({})/TB',fps={fps},format={pix}[vc];[qc]{CAMERA_PREVIEW_SCALE}[pc]",
                     steady_time(&fps)
                 )]);
                 a.extend(["-map".into(), "[vc]".into()]);
@@ -1113,7 +1113,7 @@ fn worker(job: &Job) -> Result<()> {
             write_json(&state_file(), &state);
             videos.iter_mut().for_each(Recorder::quit);
             // La voz llega más tarde que la imagen ([`latency`]): que no se corte el final.
-            sleep(Duration::from_millis(400));
+            sleep(Duration::from_millis(650));
             audio.iter_mut().for_each(Recorder::quit);
             stop_sent = Some(Instant::now());
         }
@@ -1140,7 +1140,10 @@ fn worker(job: &Job) -> Result<()> {
     write_json(&state_file(), &state);
     // Los dos archivos empiezan en el mismo instante: el primer cuadro de la
     // pantalla (la última en abrir) o, sin ella, el primero de la cámara.
-    let start = first_video_pts(&ff, &outputs[0]);
+    let mut start = first_video_pts(&ff, &outputs[0]);
+    if job.monitor.is_none() && job.camera_copy() {
+        start = start.map(|t| t + WARM_UP);
+    }
     // Si el audio falla, el video se guarda igual y el audio queda suelto.
     let (cut_audio, audio_error) = match audio_file.as_ref().map(|a| encode_audio(&ff, a, start, job.duration)).transpose() {
         Ok(a) => (a, None),
@@ -1179,6 +1182,15 @@ fn worker(job: &Job) -> Result<()> {
     write_json(&state_file(), &done);
     Ok(())
 }
+
+/// Lo primero que manda la cámara no se usa (s). Mientras ffmpeg la abre se juntan
+/// unos 7 cuadros y llegan de golpe: su hora queda ~0,23 s tarde, y como los tiempos
+/// se corrigen de a poco, la voz iba cambiando de sitio durante ~20 s. No se pierde
+/// nada: es de antes de avisar que ya se está grabando. Con pantalla no hace falta,
+/// porque abre después y es la que marca el inicio.
+const WARM_UP: f64 = 1.0;
+/// Lo mismo, al recodificar.
+const WARM_UP_FRAMES: u32 = 30;
 
 /// Hora de llegada de cada cuadro sin su temblor, en segundos (expresión de
 /// ffmpeg, para `setts` o `setpts`). Avanza al ritmo medido de la cámara (`ld(1)`)
@@ -1304,7 +1316,7 @@ mod tests {
     #[test]
     fn osmo_voice_is_compensated() {
         let c = Clock { dshow: 10.0, epoch: 100.0 };
-        assert_eq!(c.input_offset("Capture Input terminal (OsmoPocket4)")[1], "-10.360");
+        assert_eq!(c.input_offset("Capture Input terminal (OsmoPocket4)")[1], "-10.560");
         assert_eq!(c.input_offset("Micrófono (CS202)")[1], "-10.000");
         assert_eq!(c.arrival_offset("OsmoPocket4")[3], "-100.130");
     }
