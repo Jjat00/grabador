@@ -17,7 +17,6 @@ struct Movie {
     /// La caja `ftyp`, completa.
     ftyp: Vec<u8>,
     moov: Vec<u8>,
-    moov_at: u64,
 }
 
 struct Chunk {
@@ -67,7 +66,7 @@ impl Movie {
         let e = |e: std::io::Error| e.to_string();
         let mut file = File::open(path).map_err(e)?;
         let total = file.metadata().map_err(e)?.len();
-        let (mut at, mut ftyp, mut moov, mut moov_at) = (0u64, vec![], vec![], 0);
+        let (mut at, mut ftyp, mut moov) = (0u64, vec![], vec![]);
         while at + 8 <= total {
             let mut head = [0u8; 16];
             file.seek(SeekFrom::Start(at)).map_err(e)?;
@@ -84,11 +83,11 @@ impl Movie {
                 let mut data = vec![0; size as usize];
                 file.seek(SeekFrom::Start(at)).map_err(e)?;
                 file.read_exact(&mut data).map_err(e)?;
-                if &head[4..8] == b"ftyp" { ftyp = data } else { (moov, moov_at) = (data, at) }
+                if &head[4..8] == b"ftyp" { ftyp = data } else { moov = data }
             }
             at += size;
         }
-        if moov.is_empty() { Err(BROKEN.into()) } else { Ok(Self { file, ftyp, moov, moov_at }) }
+        if moov.is_empty() { Err(BROKEN.into()) } else { Ok(Self { file, ftyp, moov }) }
     }
 
     fn tracks(&self) -> Vec<Range<usize>> {
@@ -178,14 +177,6 @@ pub fn size(path: &Path) -> Result<(u32, u32)> {
     let m = Movie::open(path)?;
     let both = u32_at(&m.moov, m.description()? + 32)?;
     Ok((both >> 16, both & 0xffff))
-}
-
-/// Cambia el ancho anotado en el archivo; el del video ya tiene que ser ese.
-pub fn set_width(path: &Path, width: u32) -> Result<()> {
-    let mut m = Movie::open(path)?;
-    m.set_width(width)?;
-    let mut file = File::options().write(true).open(path).map_err(|e| e.to_string())?;
-    file.seek(SeekFrom::Start(m.moov_at)).and_then(|_| file.write_all(&m.moov)).map_err(|e| e.to_string())
 }
 
 /// `tmp` toma el lugar de `video` si todo salió bien; si no, se borra.

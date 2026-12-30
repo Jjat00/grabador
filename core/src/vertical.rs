@@ -4,7 +4,7 @@
 //! independientes, así que basta con volver a escribir los del centro. Los píxeles
 //! quedan idénticos y, como se hace al guardar, grabar no cuesta nada más.
 
-use crate::{ffmpeg, hidden, mov, Result};
+use crate::{encoder_args, ffmpeg, hidden, mov, Result};
 use std::path::Path;
 
 /// Brillo medio (0-255) hasta el que un bloque sin detalle cuenta como negro.
@@ -350,21 +350,21 @@ impl BitWriter {
     }
 }
 
-/// Si todo el video de la cámara trae las barras, lo deja solo vertical (sin
-/// recodificar). Devuelve si lo cambió; ante la duda o un error queda como estaba.
-pub fn crop_video(video: &Path) -> Result<bool> {
+/// Si todo el video de la cámara trae las barras, lo deja solo vertical (el MJPEG
+/// sin recodificar; el H.264, con `encoder`). Devuelve si lo cambió; ante la duda o un error queda como estaba.
+pub fn crop_video(video: &Path, encoder: &str) -> Result<bool> {
     match mov::codec(video)?.as_str() {
         "jpeg" => mov::rewrite_jpegs(video),
         "avc1" => match h264_bars(video) {
-            Some((left, right, width)) => crop_h264(video, left, right, width).map(|()| true),
+            Some((left, width)) => crop_h264(video, left, width, encoder).map(|()| true),
             None => Ok(false),
         },
         _ => Ok(false),
     }
 }
 
-/// Barras de un H.264, mirando sus fotogramas clave: (izquierda, derecha, ancho que queda).
-fn h264_bars(video: &Path) -> Option<(u32, u32, u32)> {
+/// Barras de un H.264, mirando sus fotogramas clave: (izquierda, ancho que queda).
+fn h264_bars(video: &Path) -> Option<(u32, u32)> {
     let (width, height) = mov::size(video).ok()?;
     // La misma franja que en MJPEG si calza; si no, el recorte de H.264 va de a 2 píxeles.
     let wide = |block: u32| center(width, height, block).map(|(from, to)| (from * block, to * block));
@@ -388,22 +388,29 @@ fn h264_bars(video: &Path) -> Option<(u32, u32, u32)> {
         let (a, b) = (s.spawn(|| luma(a)), s.spawn(|| luma(b)));
         (a.join().ok().flatten(), b.join().ok().flatten(), luma(&format!("crop={}:{height}:{left}:0", width - left - right)))
     });
-    (black(a?) && black(b?) && !black(middle?)).then_some((left, right, width - left - right))
+    (black(a?) && black(b?) && !black(middle?)).then_some((left, width - left - right))
 }
 
-/// El recorte de H.264 va anotado en el propio video, como el de 1088 a 1080 líneas.
-fn crop_h264(video: &Path, left: u32, right: u32, width: u32) -> Result<()> {
+/// El H.264 sí se recodifica, solo la franja. Anotar el recorte en el propio video
+/// no costaría nada, pero Windows no abre el archivo si lo recortado a la izquierda
+/// llega al ancho que queda, y con una franja 9:16 centrada siempre pasa.
+fn crop_h264(video: &Path, left: u32, width: u32, encoder: &str) -> Result<()> {
     let tmp = video.with_extension("vertical.mp4");
-    let ok = hidden(&ffmpeg()?)
-        .args(["-v", "error", "-nostdin", "-y", "-i"])
-        .arg(video)
-        .args(["-map", "0", "-c", "copy", "-bsf:v", &format!("h264_metadata=crop_left={left}:crop_right={right}")])
-        .args(["-movflags", "+faststart"])
-        .arg(&tmp)
-        .status()
-        .is_ok_and(|s| s.success());
-    let done = if ok { mov::set_width(&tmp, width) } else { Err("No se pudo recortar".into()) };
-    mov::replace(&tmp, video, done)
+    let encode = |encoder: &str| -> Result<bool> {
+        let (args, pix) = encoder_args(encoder, 18);
+        let status = hidden(&ffmpeg()?)
+            .args(["-v", "error", "-nostdin", "-y", "-i"])
+            .arg(video)
+            .args(["-map", "0", "-c", "copy", "-vf", &format!("crop={width}:ih:{left}:0,format={pix}")])
+            .args(args)
+            // Cada cuadro conserva su tiempo exacto: la voz sigue en su sitio.
+            .args(["-fps_mode", "passthrough", "-enc_time_base", "demux", "-movflags", "+faststart"])
+            .arg(&tmp)
+            .status();
+        Ok(status.is_ok_and(|s| s.success()))
+    };
+    let ok = encode(encoder)? || encode("libx264")?;
+    mov::replace(&tmp, video, if ok { Ok(()) } else { Err("No se pudo recortar".into()) })
 }
 
 #[cfg(test)]
@@ -514,13 +521,19 @@ mod tests {
         for (name, codec) in [("a.mov", &mjpeg[..]), ("b.mp4", &h264[..])] {
             let path = video(name, codec, false);
             let crop = "crop=608:1080:656:0";
-            let before = [frames(&path, &["-map", "0:v", "-vf", crop]), frames(&path, &["-map", "0:a", "-c", "copy"])];
-            assert_eq!(crop_video(&path), Ok(true), "{name}");
-            let after = [frames(&path, &["-map", "0:v"]), frames(&path, &["-map", "0:a", "-c", "copy"])];
+            // Tiempos en milésimas; el H.264 se recodifica, así que sus píxeles no son idénticos.
+            let look = |vf: &str| frames(&path, &["-map", "0:v", "-fps_mode", "passthrough", "-enc_time_base", "1:1000", "-vf", vf]);
+            let sound = || frames(&path, &["-map", "0:a", "-c", "copy"]);
+            let times = |f: &str| f.lines().map(|l| l.split(',').nth(2).unwrap().trim().to_string()).collect::<Vec<_>>();
+            let (video_before, audio_before) = (look(crop), sound());
+            assert_eq!(crop_video(&path, "libx264"), Ok(true), "{name}");
+            let (video_after, audio_after) = (look("null"), sound());
             let width = mov::size(&path).unwrap().0;
-            let again = crop_video(&path);
+            let again = crop_video(&path, "libx264");
             let _ = std::fs::remove_file(&path);
-            assert!(before == after, "{name}");
+            assert!(audio_before == audio_after, "{name}");
+            assert_eq!(times(&video_before), times(&video_after), "{name}");
+            assert!(name == "b.mp4" || video_before == video_after, "{name}");
             assert_eq!(width, 608);
             assert_eq!(again, Ok(false));
         }
@@ -530,7 +543,7 @@ mod tests {
     fn a_camera_turned_midway_stays_whole() {
         let path = video("c.mov", &["-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "3"], true);
         let before = std::fs::read(&path).unwrap();
-        let cropped = crop_video(&path);
+        let cropped = crop_video(&path, "libx264");
         let after = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(cropped, Ok(false));

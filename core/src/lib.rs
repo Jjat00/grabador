@@ -1158,7 +1158,7 @@ fn worker(job: &Job) -> Result<()> {
     // Con la cámara en vertical, el archivo queda vertical, sin las barras negras.
     // Si algo falla queda el video completo, con ellas.
     if let Some(cam) = job.camera.as_ref().and(finals.last()) {
-        let _ = vertical::crop_video(cam);
+        let _ = vertical::crop_video(cam, &job.encoder);
     }
     // El audio suelto solo sobra si quedó dentro de todos los archivos finales.
     if let Some(a) = &cut_audio {
